@@ -7,6 +7,7 @@ import { and, eq, gt, isNull, lt, lte, ne, sql } from "drizzle-orm";
 import { DATABASE_URL } from "../constants.ts";
 import { decrypt } from "./aesgcm.ts";
 import { normalizeReservedName } from "./reservedUsernames.ts";
+import { normalizeUsername } from "./userValues.ts";
 import * as schema from "./schema.ts";
 import { bindingIntents, invoices, signedStatements, users } from "./schema.ts";
 
@@ -189,6 +190,7 @@ export class DB {
   async isReservedUsername(name: string, pubkey: string | null, now: Date = new Date()): Promise<boolean> {
     const normalized = normalizeReservedName(name);
     if (!normalized) return false;
+    const stored = normalizeUsername(name);
     const key = pubkey ?? "";
     const at = now.toISOString();
     const rows = await this._client<{ blocked: number }[]>`
@@ -200,21 +202,31 @@ export class DB {
         or (r.match = 'contains' and strpos(${normalized}, r.name) > 0)
       )
       and not (
-        r.category = 'assignable'
-        and r.assigned_nostr_pubkey is not null
-        and ${key} <> ''
-        and (
-          r.assigned_nostr_pubkey = ${key}
-          or exists (
+        (
+          ${key} <> ''
+          and exists (
             select 1 from users u
-            where u.nostr_pubkey = r.assigned_nostr_pubkey
-              and u.spark_identity_pubkey = ${key}
+            where u.username = ${stored}
+              and u.nostr_pubkey = ${key}
           )
-          or exists (
-            select 1 from binding_intents b
-            where b.nostr_pubkey = r.assigned_nostr_pubkey
-              and b.spark_pubkey = ${key}
-              and b.expires_at > ${at}::timestamptz
+        )
+        or (
+          r.category = 'assignable'
+          and r.assigned_nostr_pubkey is not null
+          and ${key} <> ''
+          and (
+            r.assigned_nostr_pubkey = ${key}
+            or exists (
+              select 1 from users u
+              where u.nostr_pubkey = r.assigned_nostr_pubkey
+                and u.spark_identity_pubkey = ${key}
+            )
+            or exists (
+              select 1 from binding_intents b
+              where b.nostr_pubkey = r.assigned_nostr_pubkey
+                and b.spark_pubkey = ${key}
+                and b.expires_at > ${at}::timestamptz
+            )
           )
         )
       )

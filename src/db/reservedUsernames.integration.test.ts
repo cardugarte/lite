@@ -23,6 +23,7 @@ const BEFORE = [
   "0005_breez_minter_schema.sql",
 ];
 const RESERVED = "0006_reserved_usernames.sql";
+const OWNER = "0007_owner_reserved_intent.sql";
 
 const HELLO = "11".repeat(32);
 const ZURI = "22".repeat(32);
@@ -287,6 +288,60 @@ Deno.test({
         expect(exact.find((row) => row.name === "mendoza")?.category).toEqual("assignable");
         expect(exact.find((row) => row.name === "hello")?.category).toEqual("assignable");
         expect(exact.find((row) => row.name === "zuricata")?.category).toEqual("assignable");
+      } finally {
+        await db.close();
+      }
+    });
+  },
+});
+
+Deno.test({
+  name: "0007 lets the owner of a reserved name request a Spark binding intent",
+  ignore: !databaseUrl,
+  async fn() {
+    const secret = await encrypt("enc-zuri");
+    await withDatabase(async (sql, url) => {
+      await applyNamed(sql, BEFORE);
+      await insertNwc(sql, "zuricata", ZURI, secret);
+      await insertNwc(sql, "hello", HELLO, secret);
+      await applyNamed(sql, [RESERVED, OWNER]);
+
+      const db = new DB(url);
+      try {
+        // The owner already holds the reserved name: the list no longer blocks a move.
+        expect(await db.isReservedUsername("zuricata", ZURI)).toEqual(false);
+        // Every other caller is still blocked by the same rule.
+        expect(await db.isReservedUsername("zuricata", OTHER)).toEqual(true);
+        expect(await db.isReservedUsername("zuricata", null)).toEqual(true);
+
+        // The trigger accepts the owner's intent. Before 0007 this threw "not available".
+        const owned = await db.createBindingIntent({
+          npubHex: ZURI,
+          username: "zuricata",
+          sparkPubkey: SPARK,
+          now: new Date("2026-03-01T12:00:00.000Z"),
+        });
+        expect(owned.kind).toEqual("ok");
+
+        // A foreign account still loses the name to its owner.
+        const foreign = await db.createBindingIntent({
+          npubHex: OTHER,
+          username: "zuricata",
+          sparkPubkey: SPARK_OTHER,
+          now: new Date("2026-03-01T12:00:00.000Z"),
+        });
+        expect(foreign.kind).toEqual("conflict");
+        if (foreign.kind === "conflict") expect(foreign.reason).toEqual("name_taken");
+
+        // A reserved name nobody owns is still refused by the trigger.
+        await expect(
+          db.createBindingIntent({
+            npubHex: OTHER,
+            username: "admin",
+            sparkPubkey: SPARK_OTHER,
+            now: new Date("2026-03-01T12:00:00.000Z"),
+          }),
+        ).rejects.toThrow("not available");
       } finally {
         await db.close();
       }
