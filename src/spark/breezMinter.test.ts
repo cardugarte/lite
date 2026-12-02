@@ -222,7 +222,7 @@ Deno.test("retries connect after a failed first sdk() instead of caching the rej
 
 Deno.test("production load uses a string-literal specifier of the exported Node entry", () => {
   const src = Deno.readTextFileSync(new URL("./breezMinter.ts", import.meta.url));
-  expect(src.includes('import("npm:@breeztech/breez-sdk-spark@0.25.0/nodejs")')).toEqual(true);
+  expect(src.includes('import("npm:@breeztech/breez-sdk-spark@0.29.0/nodejs")')).toEqual(true);
   expect(src.includes("import(BREEZ_SDK_SPARK_NODE_SPECIFIER)")).toEqual(false);
   // The Deno build has no default storage and crashes the process at connect.
   expect(src.includes("/deno")).toEqual(false);

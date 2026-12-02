@@ -7,7 +7,7 @@
     "jsr:@std/dotenv@*": "0.225.2",
     "jsr:@std/expect@*": "1.0.4",
     "jsr:@std/internal@^1.0.4": "1.0.4",
-    "npm:@breeztech/breez-sdk-spark@0.25.0": "0.25.0",
+    "npm:@breeztech/breez-sdk-spark@0.29.0": "0.29.0",
     "npm:@getalby/sdk@*": "3.7.1",
     "npm:@hono/sentry@*": "1.2.0_hono@4.6.3",
     "npm:@libsql/client@*": "0.14.0",
@@ -56,8 +56,8 @@
     }
   },
   "npm": {
-    "@breeztech/breez-sdk-spark@0.25.0": {
-      "integrity": "sha512-the2ddj1NIh+L5DlAu+xKAfOO0K5wQdqb9AyDbK1P3kIv89SU2v49H3F7BB1jMaCqupBfq00eojmT7UZ4FVcTg==",
+    "@breeztech/breez-sdk-spark@0.29.0": {
+      "integrity": "sha512-7KOTVQstmWqZVhUOgLoSvwWT6SB2gV4hCdgZQ05ldMvyVrxKq1nJg8YdGhgM7SpuQ12i+1IwIJcPiHbFKFBCCg==",
       "optionalDependencies": [
         "better-sqlite3",
         "pg"
