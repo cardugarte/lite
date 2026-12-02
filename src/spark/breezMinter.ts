@@ -204,7 +204,7 @@ export function createBreezSparkMinter(opts: {
 }
 
 async function loadNodeEntry(): Promise<BreezModule & BreezSignerModule> {
-  const mod = await import("npm:@breeztech/breez-sdk-spark@0.25.0/nodejs") as unknown as
+  const mod = await import("npm:@breeztech/breez-sdk-spark@0.29.0/nodejs") as unknown as
     & { default?: BreezModule & BreezSignerModule }
     & BreezModule
     & BreezSignerModule;
