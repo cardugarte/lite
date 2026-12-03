@@ -38,6 +38,13 @@ deno task cache
 - **lud21-verify.ts**: GET verify body — cached settle or NWC `lookupInvoice`
 - **spark/**: SparkMinter port, Breez WASM adapter, webhook HMAC, destination routing,
   the SSP client (`ssp.ts`) and the lost-webhook reconciler (`reconcile.ts`)
+  - Two programs use the Breez SDK, each with its own pin: the travelsats.ar app
+    (the member's wallet on the device) and Lite (the minter). ADR 0012 expects
+    the same version; updating one does not update the other.
+  - Lite uses the SDK to mint the invoices of a Spark `name@` address, to register
+    its receive webhook and to sign the SSP session.
+  - Lite does NOT use the SDK for usernames. Its own routes and tables store
+    them. The SDK in the app calls those routes to register or recover an address.
 - **nwc/nwcPool.ts**: Manages NWC client subscriptions for all users, handles payment notifications and zap publishing. Skips spark rows.
 - **well-known/**: Serves `.well-known/lnurlp` and `.well-known/nostr.json` endpoints
 
@@ -141,7 +148,7 @@ Fork business-logic delta (on top of the deploy/docs commits above):
 5. **Spark minter (issue #1556 / epic #1550)** — additive `users.destination`
    (NULL = nwc), `users.spark_identity_pubkey`, nullable `connection_secret`.
    `POST /users` with `sparkIdentityPubkey` (xor NWC secret) stores no spendable
-   secret. LNURL callback mints via `@breeztech/breez-sdk-spark@0.25.0` Deno
+   secret. LNURL callback mints via `@breeztech/breez-sdk-spark@0.29.0` Deno
    WASM for the **row** identity pubkey (request destination ignored). Creator
    webhook `POST /spark/webhook` HMAC-verifies `X-Spark-Signature` and persists
    preimage; spark LUD-21 never calls NWC or the SDK. A webhook is not the only
