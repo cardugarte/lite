@@ -1,6 +1,7 @@
 import { expect } from "jsr:@std/expect";
 
 const MIGRATION = new URL("../../drizzle/0006_reserved_usernames.sql", import.meta.url);
+const OWNER_MIGRATION = new URL("../../drizzle/0007_owner_reserved_intent.sql", import.meta.url);
 const JOURNAL = new URL("../../drizzle/meta/_journal.json", import.meta.url);
 
 async function migrationSql(): Promise<string> {
@@ -35,4 +36,26 @@ Deno.test("the migration rejects reserved names in SQL and grandfathers existing
   // Same normalization as reservedReason: lowercase, trim, drop . - _
   expect(sql.includes("translate(")).toEqual(true);
   expect(/translate\([^)]*'[.\-_]+'/.test(sql) || sql.includes("'.-_'")).toEqual(true);
+});
+
+Deno.test("0007 lets the owner of a reserved name keep it while everyone else stays blocked", async () => {
+  let sql = "";
+  try {
+    sql = await Deno.readTextFile(OWNER_MIGRATION);
+  } catch {
+    sql = "";
+  }
+  expect(sql.length).toBeGreaterThan(0);
+
+  const journal = JSON.parse(await Deno.readTextFile(JOURNAL)) as {
+    entries: Array<{ idx: number; tag: string }>;
+  };
+  const entry = journal.entries.find((item) => item.tag === "0007_owner_reserved_intent");
+  expect(entry?.idx).toEqual(7);
+
+  expect(/CREATE OR REPLACE FUNCTION reject_reserved_username\(\)/.test(sql)).toEqual(true);
+  expect(/FROM users u/.test(sql)).toEqual(true);
+  expect(/u\.username = lower\(btrim\(NEW\.username\)\)/.test(sql)).toEqual(true);
+  expect(/u\.nostr_pubkey = NEW\.nostr_pubkey/.test(sql)).toEqual(true);
+  expect(sql.includes("category = 'assignable'")).toEqual(true);
 });
