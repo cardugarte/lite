@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { BASE_URL, LNURL_DOMAIN, NOSTR_NIP57_PUBLIC_KEY } from "../constants.ts";
 import { DB } from "../db/db.ts";
 import { logger } from "../logger.ts";
+import { maxSendableMsats } from "../spark/destination.ts";
 
 function getLnurlMetadata(username: string): string {
   return JSON.stringify([
@@ -20,14 +21,14 @@ export function createLnurlWellKnownApp(db: DB) {
       logger.debug("LNURLp request", { username });
 
       // check the user exists
-      await db.findUser(username);
+      const user = await db.findUser(username);
 
       return c.json({
         tag: "payRequest",
         commentAllowed: 255,
         callback: `${BASE_URL}/lnurlp/${username}/callback`,
         minSendable: 1000,
-        maxSendable: 10000000000,
+        maxSendable: maxSendableMsats(user),
         metadata: getLnurlMetadata(username),
         payerData: {
           name: {
