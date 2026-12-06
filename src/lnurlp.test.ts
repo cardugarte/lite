@@ -782,3 +782,42 @@ Deno.test("verify answers pending, with HTTP 200, when the wallet cannot be aske
     { http: 200, settled: false, status: "pending" },
   ]);
 });
+
+Deno.test("a Spark invoice above the Travelsats wallet limit is refused and nothing is minted", async () => {
+  let mints = 0;
+  let stored = 0;
+  const minter: SparkMinter = {
+    async createInvoice() {
+      mints++;
+      return { invoice: "lnbc1sparkinvoice", paymentHash: PAYMENT_HASH, receiverPubkey: ROW_PUBKEY };
+    },
+  };
+  const db = {
+    findUser: async () => sparkUser(),
+    createInvoice: async () => {
+      stored++;
+    },
+  } as unknown as DB;
+  const res = await createLnurlApp(db, minter).request("/alice/callback?amount=2000001000");
+  expect(res.status).toEqual(200);
+  const body = await res.json();
+  expect(body.status).toEqual("ERROR");
+  expect(body.reason).toContain("2000000");
+  expect(body.pr).toBeUndefined();
+  expect(mints).toEqual(0);
+  expect(stored).toEqual(0);
+});
+
+Deno.test("a Spark invoice exactly at the Travelsats wallet limit is minted", async () => {
+  const minted: Array<{ amountSats: number }> = [];
+  const minter: SparkMinter = {
+    async createInvoice(input) {
+      minted.push(input);
+      return { invoice: "lnbc1sparkinvoice", paymentHash: PAYMENT_HASH, receiverPubkey: ROW_PUBKEY };
+    },
+  };
+  const db = { findUser: async () => sparkUser(), createInvoice: async () => {} } as unknown as DB;
+  const res = await createLnurlApp(db, minter).request("/alice/callback?amount=2000000000");
+  expect((await res.json()).pr).toEqual("lnbc1sparkinvoice");
+  expect(minted.map((m) => m.amountSats)).toEqual([2_000_000]);
+});
