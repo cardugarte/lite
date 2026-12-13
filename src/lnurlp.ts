@@ -6,7 +6,7 @@ import { logger } from "./logger.ts";
 import { BASE_URL, INVOICE_EXPIRY_SECS } from "./constants.ts";
 import { DB } from "./db/db.ts";
 import { createMissingSettlementReporter, verifyInvoiceSettlement } from "./lud21-verify.ts";
-import { isSparkUser } from "./spark/destination.ts";
+import { isSparkUser, SPARK_MAX_RECEIVE_SATS } from "./spark/destination.ts";
 import type { SparkMinter } from "./spark/minter.ts";
 import type { SparkReconciler } from "./spark/reconcile.ts";
 
@@ -70,6 +70,9 @@ export function createLnurlApp(
         }
         if (!sparkMinter) {
           throw new Error("spark minter is not configured");
+        }
+        if (Math.floor(+amount / 1000) > SPARK_MAX_RECEIVE_SATS) {
+          throw new Error(`amount above the ${SPARK_MAX_RECEIVE_SATS} sat limit of this wallet`);
         }
         const minted = await sparkMinter.createInvoice({
           receiverIdentityPubkey: user.sparkIdentityPubkey,

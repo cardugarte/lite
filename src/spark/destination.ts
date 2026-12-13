@@ -5,6 +5,15 @@ export function isSparkUser(user: {
   return user.destination === "spark";
 }
 
+/** Travelsats rule: a Spark wallet in the app holds at most 2,000,000 sats, so one invoice never asks for more. */
+export const SPARK_MAX_RECEIVE_SATS = 2_000_000;
+const DEFAULT_MAX_SENDABLE_MSATS = 10_000_000_000;
+
+/** The LNURL-pay maximum for a user: the Spark wallet limit for Spark users, unchanged for NWC. */
+export function maxSendableMsats(user: { destination?: string | null }): number {
+  return isSparkUser(user) ? SPARK_MAX_RECEIVE_SATS * 1000 : DEFAULT_MAX_SENDABLE_MSATS;
+}
+
 export function shouldSubscribeNwc(user: {
   destination?: string | null;
   encryptedConnectionSecret?: string | null;
