@@ -145,7 +145,15 @@ Fork business-logic delta (on top of the deploy/docs commits above):
    nothing. Missed `payment_received` must not keep a paid invoice
    `settled: false`.
    Tests: `src/lud21-verify.test.ts`. Related: travelsats.ar#1412.
-5. **Spark minter (issue #1556 / epic #1550)** — additive `users.destination`
+5. **Receive-only NWC on write** (travelsats.ar#2402). `POST /users` and
+   `POST /users/nwc-bind` resolve methods after the format check and before
+   storing `connection_secret`: `get_info.methods` when that list is non-empty
+   (not unioned with kind 13194), otherwise kind 13194, otherwise reject.
+   `pay_*`, `multi_pay_*`, `settle_hold_invoice`, and `create_connection`
+   answer HTTP 400 `NWC_SPENDING_NOT_ALLOWED` and do not write. An unreadable
+   grant answers `NWC_CAPABILITIES_UNAVAILABLE`. The connection string is not
+   logged.
+6. **Spark minter (issue #1556 / epic #1550)** — additive `users.destination`
    (NULL = nwc), `users.spark_identity_pubkey`, nullable `connection_secret`.
    `POST /users` with `sparkIdentityPubkey` (xor NWC secret) stores no spendable
    secret. LNURL callback mints via `@breeztech/breez-sdk-spark@0.29.0` Deno
