@@ -17,9 +17,12 @@ import {
   createSparkZapReceiptHook,
   createZapReceiptPublisher,
   fitsBolt11Description,
+  isPublicRelayUrl,
+  isReservedAddress,
   MAX_BOLT11_DESCRIPTION_BYTES,
   parseZapRequest,
   receiptRelays,
+  type ResolveHost,
   runSettledHook,
   type ZapReceiptInput,
   zapRequestDescriptionHash,
@@ -202,34 +205,266 @@ Deno.test("the receipt leaves out the optional tags the request does not have", 
   ]);
 });
 
-// ---- where the receipt goes ----
+// ---- where the receipt goes: the relays come from the payer, so they are untrusted ----
 
-Deno.test("relays: the request's relays first, then the defaults, valid and unique, the request's capped", () => {
-  const many = Array.from({ length: 15 }, (_, i) => `wss://r${i}.example`);
-  const event = signedRequest({
-    tags: [["p", RECIPIENT], [
-      "relays",
+type Lookup = Record<string, { A?: string[] | Error; AAAA?: string[] | Error }>;
+
+/** A resolver that answers from a table and records every question. An absent record type is a NotFound. */
+function fakeDns(table: Lookup) {
+  const asked: string[] = [];
+  const resolveHost: ResolveHost = (hostname, type) => {
+    asked.push(`${hostname} ${type}`);
+    const answer = table[hostname]?.[type];
+    if (answer instanceof Error) return Promise.reject(answer);
+    if (!answer) return Promise.reject(new Deno.errors.NotFound("no record"));
+    return Promise.resolve(answer);
+  };
+  return { resolveHost, asked };
+}
+
+const relaysTag = (...urls: string[]) =>
+  signedRequest({ tags: [["p", RECIPIENT], ["relays", ...urls]] });
+
+Deno.test("a relay URL is public only as wss, without credentials, a literal IP or a local name", () => {
+  for (
+    const ok of [
+      "wss://relay.example",
+      "wss://relay.example:8443/path?x=1",
       "wss://one",
+    ]
+  ) expect({ ok, result: isPublicRelayUrl(ok) }).toEqual({ ok, result: true });
+  for (
+    const bad of [
+      "ws://relay.example",
+      "https://relay.example",
+      "garbage",
+      "",
+      "wss://user:pw@relay.example",
+      "wss://:pw@relay.example",
+      "wss://127.0.0.1",
+      "wss://10.0.0.1:7777",
+      "wss://8.8.8.8",
+      "wss://2130706433",
+      "wss://0x7f.1",
+      "wss://[::1]",
+      "wss://[::ffff:127.0.0.1]",
+      "wss://localhost",
+      "wss://localhost.",
+      "wss://LOCALHOST:7000",
+      "wss://app.localhost",
+      "wss://box.local",
+      "wss://db.internal",
+      "wss://db.internal.",
+    ]
+  ) {
+    expect({ bad, result: isPublicRelayUrl(bad) }).toEqual({
+      bad,
+      result: false,
+    });
+  }
+});
+
+Deno.test("reserved addresses: loopback, private, link-local, CGNAT, multicast, unspecified, reserved, mapped IPv6", () => {
+  for (
+    const reserved of [
+      "0.0.0.0",
+      "0.1.2.3",
+      "10.0.0.1",
+      "10.255.255.255",
+      "100.64.0.1",
+      "100.127.255.255",
+      "127.0.0.1",
+      "127.255.255.254",
+      "169.254.169.254",
+      "172.16.0.1",
+      "172.31.255.255",
+      "192.0.0.1",
+      "192.0.2.1",
+      "192.168.1.1",
+      "198.18.0.1",
+      "198.19.255.255",
+      "198.51.100.1",
+      "203.0.113.1",
+      "224.0.0.1",
+      "239.255.255.255",
+      "240.0.0.1",
+      "255.255.255.255",
+      "::",
+      "::1",
+      "::ffff:127.0.0.1",
+      "::ffff:7f00:1",
+      "::ffff:10.0.0.1",
+      "::ffff:169.254.169.254",
+      "::127.0.0.1",
+      "fc00::1",
+      "fd12:3456::1",
+      "fe80::1",
+      "fec0::1",
+      "ff02::1",
+      "2001:db8::1",
+      "2001::1",
+      "2002:7f00:1::",
+      "64:ff9b::7f00:1",
+      "100::1",
+      "not-an-address",
+      "",
+    ]
+  ) {
+    expect({ reserved, result: isReservedAddress(reserved) }).toEqual({
+      reserved,
+      result: true,
+    });
+  }
+  for (
+    const open of [
+      "1.1.1.1",
+      "8.8.8.8",
+      "100.63.255.255",
+      "100.128.0.1",
+      "172.15.255.255",
+      "172.32.0.1",
+      "192.169.0.1",
+      "198.17.0.1",
+      "198.20.0.1",
+      "223.255.255.255",
+      "::ffff:8.8.8.8",
+      "2606:4700:4700::1111",
+      "2001:4860:4860::8888",
+      "2a00:1450:4001::200e",
+    ]
+  ) {
+    expect({ open, result: isReservedAddress(open) }).toEqual({
+      open,
+      result: false,
+    });
+  }
+});
+
+Deno.test("relays: a public name is kept, in the request's order, then the operator's relays", async () => {
+  const dns = fakeDns({
+    "relay.one": { A: ["1.2.3.4"] },
+    "relay.two": { A: ["1.2.3.5"], AAAA: ["2606:4700:4700::1111"] },
+  });
+  const relays = await receiptRelays(
+    relaysTag("wss://relay.one", "wss://relay.two"),
+    { defaults: ["wss://default.example"], resolveHost: dns.resolveHost },
+  );
+  expect(relays).toEqual([
+    "wss://relay.one",
+    "wss://relay.two",
+    "wss://default.example",
+  ]);
+});
+
+Deno.test("relays: a private IP literal, ws:, localhost and credentials are dropped without any lookup", async () => {
+  const dns = fakeDns({});
+  const relays = await receiptRelays(
+    relaysTag(
+      "wss://10.0.0.1",
+      "wss://[::1]",
+      "ws://relay.one",
+      "wss://localhost:7777",
+      "wss://u:p@relay.one",
       "http://not-a-relay",
       "garbage",
-      "wss://one",
-      ...many,
-    ]],
+    ),
+    { resolveHost: dns.resolveHost },
+  );
+  expect(relays).toEqual([]);
+  expect(dns.asked).toEqual([]);
+});
+
+Deno.test("relays: a name that resolves to a private, mapped or reserved address is dropped, whichever record says so", async () => {
+  const dns = fakeDns({
+    "lan.example": { A: ["10.0.0.1"] },
+    "mapped.example": { AAAA: ["::ffff:127.0.0.1"] },
+    "mixed.example": { A: ["1.2.3.4"], AAAA: ["fd00::1"] },
+    "meta.example": { A: ["8.8.8.8", "169.254.169.254"] },
+    "ok.example": { A: ["1.2.3.4"] },
   });
-  const relays = receiptRelays(event, ["wss://default", "wss://one"]);
-  expect(relays[0]).toBe("wss://one");
-  expect(relays).toContain("wss://default");
-  expect(relays.filter((relay) => relay === "wss://one").length).toBe(1);
-  expect(relays).not.toContain("http://not-a-relay");
-  expect(relays).not.toContain("garbage");
-  // 10 from the request (one, r0..r8) plus the default.
+  const relays = await receiptRelays(
+    relaysTag(
+      "wss://lan.example",
+      "wss://mapped.example",
+      "wss://mixed.example",
+      "wss://meta.example",
+      "wss://ok.example",
+    ),
+    { resolveHost: dns.resolveHost },
+  );
+  expect(relays).toEqual(["wss://ok.example"]);
+});
+
+Deno.test("relays: a name that does not resolve, fails to resolve or times out is dropped; one record type missing is fine", async () => {
+  const dns = fakeDns({
+    "v6only.example": { AAAA: ["2606:4700:4700::1111"] },
+    "servfail.example": { A: new Error("SERVFAIL") },
+    "halfbroken.example": { A: ["1.2.3.4"], AAAA: new Error("timeout") },
+  });
+  const never: ResolveHost = (hostname, type, signal) =>
+    hostname === "slow.example"
+      ? new Promise(() => {})
+      : dns.resolveHost(hostname, type, signal);
+  const relays = await receiptRelays(
+    relaysTag(
+      "wss://v6only.example",
+      "wss://nxdomain.example",
+      "wss://servfail.example",
+      "wss://halfbroken.example",
+      "wss://slow.example",
+    ),
+    { resolveHost: never, timeoutMs: 20 },
+  );
+  expect(relays).toEqual(["wss://v6only.example"]);
+});
+
+Deno.test("relays: the operator's relays are trusted and never looked up, even a local one", async () => {
+  const dns = fakeDns({});
+  const relays = await receiptRelays(relaysTag("wss://nxdomain.example"), {
+    defaults: ["ws://localhost:7777", "wss://10.0.0.5", "wss://relay.internal"],
+    resolveHost: dns.resolveHost,
+  });
+  expect(relays).toEqual([
+    "ws://localhost:7777",
+    "wss://10.0.0.5",
+    "wss://relay.internal",
+  ]);
+  expect(dns.asked.every((question) => question.startsWith("nxdomain.example")))
+    .toBe(true);
+});
+
+Deno.test("relays: unique, and the request's own are capped at 10 whatever the operator adds", async () => {
+  const names = Array.from({ length: 15 }, (_, i) => `r${i}.example`);
+  const dns = fakeDns(
+    Object.fromEntries(names.map((name) => [name, { A: ["1.2.3.4"] }])),
+  );
+  const relays = await receiptRelays(
+    relaysTag(
+      "wss://r0.example",
+      "wss://r0.example",
+      ...names.map((name) => `wss://${name}`),
+    ),
+    {
+      defaults: ["wss://default.example", "wss://r1.example"],
+      resolveHost: dns.resolveHost,
+    },
+  );
   expect(relays.length).toBe(11);
-  expect(relays).not.toContain("wss://r9.example");
+  expect(relays.slice(0, 10)).toEqual(
+    names.slice(0, 10).map((name) => `wss://${name}`),
+  );
+  expect(relays[10]).toBe("wss://default.example");
+  expect(dns.asked.some((question) => question.startsWith("r10.example"))).toBe(
+    false,
+  );
 });
 
 // ---- the publisher ----
 
 type Published = { relays: string[]; event: Event };
+
+/** Every name resolves to a public address. */
+const publicResolver: ResolveHost = () => Promise.resolve(["1.2.3.4"]);
 
 function recordingPublisher(
   options: { fail?: boolean | "partial"; defaultRelays?: string[] } = {},
@@ -237,6 +472,7 @@ function recordingPublisher(
   const published: Published[] = [];
   const publish = createZapReceiptPublisher({
     defaultRelays: options.defaultRelays ?? ["wss://default.example"],
+    resolveHost: publicResolver,
     publishToRelays: (relays, event) => {
       published.push({ relays, event });
       return Promise.resolve(
@@ -245,6 +481,21 @@ function recordingPublisher(
             ? { status: "rejected", reason: new Error("relay down") }
             : { status: "fulfilled", value: "" }
         ),
+      );
+    },
+  });
+  return { publish, published };
+}
+
+function recordingPublisherWith(options: { resolveHost: ResolveHost }) {
+  const published: Published[] = [];
+  const publish = createZapReceiptPublisher({
+    defaultRelays: ["wss://default.example"],
+    resolveHost: options.resolveHost,
+    publishToRelays: (relays, event) => {
+      published.push({ relays, event });
+      return Promise.resolve(
+        relays.map(() => ({ status: "fulfilled" as const, value: "" })),
       );
     },
   });
@@ -301,6 +552,54 @@ Deno.test("a publisher with some relays failing does not log a failure", async (
     publish(input(rawOf(signedRequest())))
   );
   expect(entriesFor(entries, "zap_receipt_publish_failed")).toEqual([]);
+});
+
+Deno.test("the publisher never connects to a relay that resolves to a private address", async () => {
+  const { publish, published } = recordingPublisherWith({
+    resolveHost: (hostname) =>
+      Promise.resolve(hostname === "relay.two" ? ["10.0.0.1"] : ["1.2.3.4"]),
+  });
+  await publish(input(rawOf(signedRequest())));
+  expect(published[0].relays).toEqual([
+    "wss://relay.one",
+    "wss://default.example",
+  ]);
+});
+
+Deno.test("the publisher publishes to the operator's relays alone when every request relay is refused", async () => {
+  const { publish, published } = recordingPublisherWith({
+    resolveHost: () => Promise.resolve(["127.0.0.1"]),
+  });
+  await publish(input(rawOf(signedRequest())));
+  expect(published[0].relays).toEqual(["wss://default.example"]);
+});
+
+Deno.test("the default transport closes its connections to those relays after publishing, also when publishing fails", async () => {
+  for (const failing of [false, true]) {
+    const closed: string[][] = [];
+    const opened: string[][] = [];
+    const publish = createZapReceiptPublisher({
+      defaultRelays: [],
+      resolveHost: publicResolver,
+      createPool: () => ({
+        publish: (relays) => {
+          opened.push(relays);
+          return relays.map(() =>
+            failing ? Promise.reject(new Error("down")) : Promise.resolve("")
+          );
+        },
+        close: (relays) => {
+          closed.push(relays);
+        },
+      }),
+    });
+    await captureLogs(() => publish(input(rawOf(signedRequest()))));
+    expect({ failing, opened }).toEqual({
+      failing,
+      opened: [["wss://relay.one", "wss://relay.two"]],
+    });
+    expect({ failing, closed }).toEqual({ failing, closed: opened });
+  }
 });
 
 // ---- the Spark settlement hook ----
