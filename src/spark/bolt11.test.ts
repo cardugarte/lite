@@ -1,6 +1,11 @@
 import { expect } from "jsr:@std/expect";
 import { makeInvoice } from "../test_bolt11.ts";
-import { expiryFromBolt11, paymentHashFromBolt11 } from "./bolt11.ts";
+import {
+  descriptionFromBolt11,
+  descriptionHashFromBolt11,
+  expiryFromBolt11,
+  paymentHashFromBolt11,
+} from "./bolt11.ts";
 
 // BOLT #11 example: payment_hash 0001020304050607080900010203040506070809000102030405060708090102
 const SPEC_INVOICE =
@@ -62,4 +67,19 @@ Deno.test("expiryFromBolt11 rejects a string that is not an invoice", () => {
   for (const invoice of ["", "not an invoice", "lnbc1", "lnbc1sparkinvoice", "lnbc1" + "q".repeat(12), tooShort]) {
     expect(() => expiryFromBolt11(invoice)).toThrow();
   }
+});
+
+Deno.test("descriptionFromBolt11 reads the d field of a spec invoice and of a test invoice, UTF-8 included", () => {
+  expect(descriptionFromBolt11(COFFEE_INVOICE)).toEqual("1 cup coffee");
+  const description = '{"content":"100% \u00e1\u00e9 \ud83d\ude80"}';
+  const invoice = makeInvoice({ paymentHash: HASH, timestamp: 1_790_000_000, description });
+  expect(descriptionFromBolt11(invoice)).toEqual(description);
+  expect(descriptionFromBolt11(makeInvoice({ paymentHash: HASH, timestamp: 1_790_000_000 }))).toBeNull();
+});
+
+Deno.test("descriptionHashFromBolt11 reads the h field and is null without one", () => {
+  const descriptionHash = "ab".repeat(32);
+  const invoice = makeInvoice({ paymentHash: HASH, timestamp: 1_790_000_000, descriptionHash });
+  expect(descriptionHashFromBolt11(invoice)).toEqual(descriptionHash);
+  expect(descriptionHashFromBolt11(COFFEE_INVOICE)).toBeNull();
 });

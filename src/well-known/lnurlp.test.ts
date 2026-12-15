@@ -6,6 +6,7 @@ import type { DB } from "../db/db.ts";
 const previousBaseUrl = Deno.env.get("BASE_URL");
 Deno.env.set("BASE_URL", "https://lite-dev.travelsats.ar");
 await import("../test_setup.ts");
+const { NOSTR_NIP57_PUBLIC_KEY } = await import("../constants.ts");
 const { createLnurlWellKnownApp } = await import("./lnurlp.ts");
 if (previousBaseUrl === undefined) Deno.env.delete("BASE_URL");
 else Deno.env.set("BASE_URL", previousBaseUrl);
@@ -14,6 +15,7 @@ const db = {
   findUser: async (username: string) => {
     if (username === "alice") return { id: 1, username: "alice", destination: "nwc" };
     if (username === "sparky") return { id: 2, username: "sparky", destination: "spark" };
+    if (username === "odd") return { id: 3, username: "odd", destination: "lightning-node" };
     throw new Error("user not found");
   },
 } as unknown as DB;
@@ -48,4 +50,23 @@ Deno.test("a Spark address advertises the Travelsats wallet limit as its maximum
 Deno.test("an NWC address keeps its maximum", async () => {
   const body = await (await createLnurlWellKnownApp(db).request("/alice")).json();
   expect(body.maxSendable).toEqual(10_000_000_000);
+});
+
+Deno.test("NWC and Spark addresses advertise zaps with the key that signs the receipts", async () => {
+  for (const username of ["alice", "sparky"]) {
+    const body = await (await createLnurlWellKnownApp(db).request(`/${username}`)).json();
+    expect({ username, allowsNostr: body.allowsNostr, nostrPubkey: body.nostrPubkey }).toEqual({
+      username,
+      allowsNostr: true,
+      nostrPubkey: NOSTR_NIP57_PUBLIC_KEY,
+    });
+  }
+  expect(NOSTR_NIP57_PUBLIC_KEY).toMatch(/^[0-9a-f]{64}$/);
+});
+
+Deno.test("an address whose destination cannot produce receipts does not advertise zaps", async () => {
+  const body = await (await createLnurlWellKnownApp(db).request("/odd")).json();
+  expect(body.tag).toEqual("payRequest");
+  expect(body.allowsNostr).toBeUndefined();
+  expect(body.nostrPubkey).toBeUndefined();
 });

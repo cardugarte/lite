@@ -12,6 +12,7 @@ import { loggerMiddleware } from "./logger.ts";
 import { NWCPool } from "./nwc/nwcPool.ts";
 import type { SparkMinter } from "./spark/minter.ts";
 import type { SparkReconciler } from "./spark/reconcile.ts";
+import type { SparkSettledHook } from "./zaps/zapper.ts";
 import { createSparkWebhookApp } from "./spark/webhook.ts";
 import { createAdminReservedApp } from "./admin/reservedUsernames.ts";
 import { createUsernamesApp } from "./usernames.ts";
@@ -25,6 +26,8 @@ export type AppDeps = {
   /** Settles a Spark invoice whose webhook was lost, from the SSP list. Built where the minter is. */
   sparkReconciler?: SparkReconciler;
   sparkWebhookSecret: string;
+  /** Publishes the zap receipt of a Spark invoice the webhook settled. */
+  onSparkSettled?: SparkSettledHook;
   /** Origins allowed to call `/lnurlpay/*` from a browser. Defaults to `APP_ORIGINS`. */
   appOrigins?: string[];
   /** The signed and published LNURL domain. Defaults to `LNURL_DOMAIN`. */
@@ -80,7 +83,7 @@ export function buildApp(deps: AppDeps) {
   hono.route("/users", createUsersApp(deps.db, deps.nwcPool, deps.now));
   hono.route("/usernames", createUsernamesApp(deps.db, deps.now));
   hono.route("/admin/reserved-usernames", createAdminReservedApp(deps.db));
-  hono.route("/spark/webhook", createSparkWebhookApp(deps.db, deps.sparkWebhookSecret));
+  hono.route("/spark/webhook", createSparkWebhookApp(deps.db, deps.sparkWebhookSecret, undefined, { onSettled: deps.onSparkSettled }));
 
   hono.get("/ping", (c) => {
     return c.body("OK");

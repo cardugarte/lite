@@ -103,9 +103,9 @@ const events = (entries: LogEntry[]) => entries.map((entry) => entry.args?.event
 async function deliver(
   h: Harness,
   payload: unknown,
-  options: { now?: Date; signature?: string | null; raw?: string } = {},
+  options: { now?: Date; signature?: string | null; raw?: string; onSettled?: (paymentHash: string) => Promise<void> } = {},
 ) {
-  const app = createSparkWebhookApp(h.db, SECRET, () => options.now ?? T1);
+  const app = createSparkWebhookApp(h.db, SECRET, () => options.now ?? T1, { onSettled: options.onSettled });
   const body = options.raw ?? JSON.stringify(payload);
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (options.signature !== null) headers["X-Spark-Signature"] = options.signature ?? sign(body);
@@ -317,5 +317,47 @@ Deno.test("no log entry holds a preimage, the HMAC secret, or a signature header
   expect(raw.length).toBeGreaterThan(0);
   for (const secret of [PREIMAGE, OTHER_PREIMAGE, SECRET, sign(goodBody), "00".repeat(32)]) {
     expect(raw).not.toContain(secret);
+  }
+});
+
+// ---- the zap receipt: published once, for the delivery that settled the invoice ----
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+Deno.test("a delivery that settles the invoice runs the settled hook once; a repeat delivery does not", async () => {
+  resetSparkWebhookLogState();
+  const h = harness();
+  const settled: string[] = [];
+  const onSettled = async (paymentHash: string) => {
+    settled.push(paymentHash);
+  };
+  expect((await deliver(h, completed, { onSettled })).res.status).toEqual(200);
+  expect((await deliver(h, completed, { onSettled })).res.status).toEqual(200);
+  await flush();
+  expect(settled).toEqual([PAYMENT_HASH]);
+});
+
+Deno.test("the settled hook never runs for a bad signature, a non-success status, a receiver mismatch or a failed write", async () => {
+  resetSparkWebhookLogState();
+  const settled: string[] = [];
+  const onSettled = async (paymentHash: string) => {
+    settled.push(paymentHash);
+  };
+  await deliver(harness(), completed, { onSettled, signature: "00".repeat(32) });
+  await deliver(harness(), { ...completed, request_status: "FAILED" }, { onSettled });
+  await deliver(harness(), { ...completed, receiver_identity_public_key: "02" + "ee".repeat(32) }, { onSettled });
+  await deliver(harness(undefined, { write: true }), completed, { onSettled });
+  await flush();
+  expect(settled).toEqual([]);
+});
+
+Deno.test("a settled hook that fails or never finishes leaves the answer 200 OK", async () => {
+  resetSparkWebhookLogState();
+  for (const onSettled of [() => Promise.reject(new Error("relay pool exploded")), () => new Promise<void>(() => {})]) {
+    const h = harness();
+    const { result } = await captureLogs(() => deliver(h, completed, { onSettled }));
+    expect(result.res.status).toEqual(200);
+    expect(result.json).toEqual({ status: "OK" });
+    expect(h.writes.length).toEqual(1);
   }
 });

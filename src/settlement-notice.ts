@@ -72,8 +72,10 @@ const carriesBookingDescription = (text: unknown): boolean =>
 
 /** True for an invoice the app minted for a booking. Zaps (a stored zap request) and tips never are. */
 export function isAppBookingInvoice(invoice: Pick<NoticeInvoice, "description" | "metadata">): boolean {
-  if (metadataField(invoice.metadata, "nostr") !== undefined && metadataField(invoice.metadata, "nostr") !== null) {
-    return false;
+  // `nostr_raw` is the zap request as the payer sent it; `nostr` is the parsed event older invoices stored.
+  for (const key of ["nostr_raw", "nostr"]) {
+    const stored = metadataField(invoice.metadata, key);
+    if (stored !== undefined && stored !== null) return false;
   }
   return carriesBookingDescription(invoice.description) ||
     carriesBookingDescription(metadataField(invoice.metadata, "comment"));

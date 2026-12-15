@@ -1,5 +1,6 @@
 import type { DB } from "../db/db.ts";
 import { logger } from "../logger.ts";
+import { runSettledHook, type SparkSettledHook } from "../zaps/zapper.ts";
 import { expiryFromBolt11 } from "./bolt11.ts";
 import {
   COMPLETED_TRANSFER_STATUS,
@@ -62,6 +63,8 @@ export function createSparkReconciler(deps: {
   maxPages?: number;
   /** How many hashes the throttle remembers. */
   trackedLimit?: number;
+  /** Runs, without being awaited, for the reconciliation that wrote the settlement and for no other. */
+  onSettled?: SparkSettledHook;
 }): SparkReconciler {
   const now = deps.now ?? (() => new Date());
   const throttleMs = deps.throttleMs ?? RECONCILE_THROTTLE_MS;
@@ -143,6 +146,7 @@ export function createSparkReconciler(deps: {
     emit(decision.log);
     const write = await deps.db.settleSparkInvoice(hash, decision.preimage, now());
     logger.info("spark invoice reconciled", { event: "spark_settlement_reconciled", payment_hash: hash, write });
+    if (write === "settled") runSettledHook(deps.onSettled, hash);
     return { kind: "paid", preimage: decision.preimage };
   }
 

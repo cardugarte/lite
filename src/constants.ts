@@ -51,6 +51,12 @@ export const DATABASE_URL = databaseUrl;
 export const NOSTR_NIP57_PRIVATE_KEY = Deno.env.get("NOSTR_NIP57_PRIVATE_KEY") || "";
 export const NOSTR_NIP57_PUBLIC_KEY = NOSTR_NIP57_PRIVATE_KEY ? getPublicKey(hexToBytes(NOSTR_NIP57_PRIVATE_KEY)) : "";
 
+/** Relays every zap receipt is also published to, on top of the relays in the zap request. Comma separated; optional. */
+export function parseZapRelays(raw: string | undefined): string[] {
+  return (raw ?? "").split(",").map((relay) => relay.trim()).filter((relay) => relay !== "");
+}
+export const NOSTR_ZAP_RELAYS = parseZapRelays(Deno.env.get("NOSTR_ZAP_RELAYS"));
+
 /**
  * Seconds an invoice Lite mints stays payable. 300 is the app's
  * `INVOICE_EXPIRY_SECONDS`, the limit its payment countdown shows, so the

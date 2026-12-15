@@ -425,3 +425,65 @@ Deno.test("main.ts builds the reconciler only where the minter exists, from the 
   expect(main).toContain("createBreezIdentitySigner({ mnemonic: SPARK_MINTER_MNEMONIC })");
   expect(main).toMatch(/buildApp\(\{[^}]*sparkReconciler[^}]*\}\)/);
 });
+
+// ---- the zap receipt: published once, for the write that settled the invoice ----
+
+const flushHooks = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+Deno.test("a reconciliation that settles the invoice runs the settled hook once, and a second one does not", async () => {
+  const settled: string[] = [];
+  const h = harness({
+    pages: [page([paidRecord()]), page([paidRecord()])],
+    reconciler: {
+      onSettled: async (paymentHash) => {
+        settled.push(paymentHash);
+      },
+    },
+  });
+  expect(await h.reconcile(stored())).toEqual(PAID);
+  h.advance(10_000);
+  expect(await h.reconcile(stored())).toEqual(PAID);
+  await flushHooks();
+  expect(h.writes.length).toEqual(1);
+  expect(settled).toEqual([HASH]);
+});
+
+Deno.test("a reconciliation that finds the invoice already settled by the webhook runs no hook", async () => {
+  const settled: string[] = [];
+  const h = harness({
+    pages: [page([paidRecord()])],
+    rows: [[HASH, { mintedBy: "spark", receiverPubkey: RECEIVER, preimage: PREIMAGE }]],
+    reconciler: {
+      onSettled: async (paymentHash) => {
+        settled.push(paymentHash);
+      },
+    },
+  });
+  expect(await h.reconcile(stored())).toEqual(PAID);
+  await flushHooks();
+  expect(settled).toEqual([]);
+});
+
+Deno.test("an unpaid record, a mismatched proof and a failed write run no hook", async () => {
+  const settled: string[] = [];
+  const onSettled = async (paymentHash: string) => {
+    settled.push(paymentHash);
+  };
+  await harness({ pages: [page([unpaidRecord()])], reconciler: { onSettled } }).reconcile(stored());
+  await harness({ pages: [page([paidRecord({ payment_preimage: OTHER_PREIMAGE })])], reconciler: { onSettled } })
+    .reconcile(stored());
+  await captureLogs(() =>
+    harness({ pages: [page([paidRecord()])], failures: { write: true }, reconciler: { onSettled } }).reconcile(stored())
+  );
+  await flushHooks();
+  expect(settled).toEqual([]);
+});
+
+Deno.test("a settled hook that fails does not change the reconciliation outcome", async () => {
+  const h = harness({
+    pages: [page([paidRecord()])],
+    reconciler: { onSettled: () => Promise.reject(new Error("relay pool exploded")) },
+  });
+  const { result } = await captureLogs(() => h.reconcile(stored()));
+  expect(result).toEqual(PAID);
+});

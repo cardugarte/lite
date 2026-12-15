@@ -1,13 +1,10 @@
-import { Event, finalizeEvent, SimplePool } from "@nostr/tools";
-import { makeZapReceipt } from "@nostr/tools/nip57";
 import { nwc } from "npm:@getalby/sdk";
-import { hexToBytes } from "npm:@noble/hashes@1.3.1/utils";
-import { NOSTR_NIP57_PRIVATE_KEY } from "../constants.ts";
 import { decrypt } from "../db/aesgcm.ts";
 import { DB } from "../db/db.ts";
 import { logger } from "../logger.ts";
 import { preimageMatchesPaymentHash } from "../preimage.ts";
 import { shouldSubscribeNwc } from "../spark/destination.ts";
+import { createZapReceiptPublisher, type ZapReceiptPublisher, zapRequestFromMetadata } from "../zaps/zapper.ts";
 
 /** The transaction with its preimage replaced, safe to log. */
 function redactTransaction<T extends { preimage?: unknown }>(transaction: T): T {
@@ -24,8 +21,7 @@ type NwcNotificationClient = {
 
 export class NWCPool {
   private readonly _db: DB;
-  private readonly pool: SimplePool;
-  private readonly zapperPrivateKey: string;
+  private readonly publishReceipt: ZapReceiptPublisher;
   private readonly decryptFn: (secret: string) => Promise<string>;
   private readonly createClient: (connectionSecret: string) => NwcNotificationClient;
   private readonly clients = new Map<number, NwcNotificationClient>();
@@ -37,10 +33,10 @@ export class NWCPool {
       new nwc.NWCClient({
         nostrWalletConnectUrl: connectionSecret,
       }),
+    publishReceipt: ZapReceiptPublisher = createZapReceiptPublisher(),
   ) {
     this._db = db;
-    this.pool = new SimplePool()
-    this.zapperPrivateKey = NOSTR_NIP57_PRIVATE_KEY;
+    this.publishReceipt = publishReceipt;
     this.decryptFn = decryptFn;
     this.createClient = createClient;
   }
@@ -103,57 +99,21 @@ export class NWCPool {
   }
 
   async publishZap(userId: number, transaction: nwc.Nip47Transaction) {
-    const metadata = transaction.metadata
-    const requestEvent = metadata?.nostr as Event
-
-    if (!requestEvent) {
+    const metadata = transaction.metadata;
+    // Invoices minted before `nostr_raw` was stored kept the parsed event only.
+    const zapRequestRaw = zapRequestFromMetadata(metadata) ??
+      (metadata?.nostr ? JSON.stringify(metadata.nostr) : null);
+    if (!zapRequestRaw) {
       return;
     }
 
-    const zapReceipt = makeZapReceipt({
-      zapRequest: JSON.stringify(requestEvent),
-      preimage: transaction.preimage,
+    await this.publishReceipt({
+      zapRequestRaw,
       bolt11: transaction.invoice,
-      paidAt: new Date(transaction.settled_at * 1000)
-    })
-    const relays = requestEvent.tags.find(tag => tag[0] === 'relays')?.slice(1);
-    if (!relays || !relays.length) {
-      logger.error("no relays specified in zap request", { user_id: userId, transaction: redactTransaction(transaction) });
-      return;
-    }
-
-    const signedEvent = finalizeEvent(zapReceipt, hexToBytes(this.zapperPrivateKey))
-
-    const results = await Promise.allSettled(this.pool.publish(relays, signedEvent))
-
-    const successfulRelays: string[] = [];
-    const failedRelays: string[] = [];
-
-    results.forEach((result, index) => {
-      const relay = relays[index];
-      if (result.status === 'fulfilled') {
-        successfulRelays.push(relay);
-      } else {
-        failedRelays.push(relay);
-      }
-    });
-
-    if (failedRelays.length === relays.length) {
-      logger.error("failed to publish zap", {
-        user_id: userId,
-        event_id: signedEvent.id, 
-        payment_hash: transaction.payment_hash,
-        failed_relays: relays, 
-      });
-      return;
-    }
-
-    logger.debug("published zap", {
-      user_id: userId,
-      event_id: signedEvent.id, 
-      payment_hash: transaction.payment_hash,
-      successful_relays: successfulRelays,
-      failed_relays: failedRelays,
+      preimage: transaction.preimage,
+      paidAt: new Date(transaction.settled_at * 1000),
+      paymentHash: transaction.payment_hash,
+      userId,
     });
   }
 }

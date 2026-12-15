@@ -98,6 +98,7 @@ Deno.test("only an invoice carrying the app's booking description is an app book
   expect(isAppBookingInvoice({ description: null, metadata: null })).toBe(false);
   // A zap is never reported, even if its content mimics the booking description.
   expect(isAppBookingInvoice(bookingInvoice({ metadata: { nostr: { kind: 9734 } } }))).toBe(false);
+  expect(isAppBookingInvoice(bookingInvoice({ metadata: { nostr_raw: '{"kind":9734}' } }))).toBe(false);
 });
 
 // ---- delivery ----

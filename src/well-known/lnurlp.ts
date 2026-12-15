@@ -3,6 +3,7 @@ import { BASE_URL, LNURL_DOMAIN, NOSTR_NIP57_PUBLIC_KEY } from "../constants.ts"
 import { DB } from "../db/db.ts";
 import { logger } from "../logger.ts";
 import { maxSendableMsats } from "../spark/destination.ts";
+import { advertisesZaps } from "../zaps/zapper.ts";
 
 function getLnurlMetadata(username: string): string {
   return JSON.stringify([
@@ -41,7 +42,8 @@ export function createLnurlWellKnownApp(db: DB) {
             mandatory: false
           }
         },
-        ...(NOSTR_NIP57_PUBLIC_KEY ? {
+        // Only a destination whose payments end in a receipt: NWC and Spark both do.
+        ...(advertisesZaps(user) ? {
           nostrPubkey: NOSTR_NIP57_PUBLIC_KEY,
           allowsNostr: true,
         } : {})
