@@ -105,6 +105,23 @@ Methods that do not move funds (`get_balance`, `get_budget`, `list_transactions`
 and the receive set `make_invoice`, `lookup_invoice`, `get_info`) do not by
 themselves refuse the write.
 
+### Scanning stored NWC grants
+
+`deno task nwc:scan` runs inside Lite. It selects rows with `destination = nwc`,
+decrypts each secret with the server's `ENCRYPTION_KEY`, and resolves methods
+with the same rule as the bind. It prints one JSON line per row that rule
+would refuse:
+
+```json
+{"id":1,"nostrPubkey":"<64 hex>","offendingMethods":["pay_invoice"]}
+```
+
+`offendingMethods` lists the spending methods. An empty array means the grant
+could not be read. Receive-only rows are omitted. The command prints nothing
+else: no connection string and no secret. It does not insert, update, or
+delete. It needs the same `DATABASE_URL`, `ENCRYPTION_KEY`, and `BASE_URL` as
+the server.
+
 ### Spark receive webhook
 
 `POST /spark/webhook`: HMAC-SHA256 of the raw body in `X-Spark-Signature` (hex),
