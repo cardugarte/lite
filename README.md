@@ -177,7 +177,7 @@ Names only; set secrets in the environment, never in the repository. Copy
 | `SPARK_MINTER_DATABASE_URL` | no | Connection string for the minter's own storage. Default: `DATABASE_URL` with the search path pinned to the `breez_minter` schema. See [Minter storage](#minter-storage). |
 | `INVOICE_EXPIRY_SECS` | no | Seconds an invoice Lite mints stays payable, for Spark (`expirySecs`) and NWC (`make_invoice` `expiry`). Default 300, the limit the app's payment countdown shows. A whole number from 1 to 4294967295; anything else stops Lite at startup. Without an explicit expiry the Spark SDK mints 30-day invoices. |
 | `NOSTR_NIP57_PRIVATE_KEY` | no | Zapper key, see [NIP-57](https://github.com/nostr-protocol/nips/blob/master/57.md). It signs every zap receipt, and its public key is the `nostrPubkey` the well-known answer advertises. Without it no address advertises zaps and no receipt is published. |
-| `NOSTR_ZAP_RELAYS` | no | Comma-separated relay URLs (`wss://...`) every zap receipt is also published to, on top of the relays in the zap request. Trusted: not checked for private addresses. For example the app's own relay. Unset: the request's public relays only. |
+| `NOSTR_ZAP_RELAYS` | no | Comma-separated relay URLs (`wss://...`) every zap receipt is also published to, on top of the well-known public relays the zap request names. Trusted: used as configured. For example the app's own relay. Unset: the request's well-known public relays only. |
 | `LOG_LEVEL` | no | Log detail. |
 | `PORT` | no | Listen port. Default 8080. |
 | `LITE_TEST_DATABASE_URL` | tests | Disposable Postgres for `deno task test:integration`. Never a real database. |
@@ -288,15 +288,18 @@ stored. The raw request is kept as `invoices.metadata.nostr_raw`.
 When the invoice is paid, Lite publishes a kind 9735 receipt signed by the
 `nostrPubkey` key: tags `p`, `e`, `a` and `k` copied from the request, `P` (the
 request's author), `bolt11`, `description` (the raw request) and `preimage`. It
-goes to the request's `relays` and to `NOSTR_ZAP_RELAYS`. The request's relays
-are chosen by the payer, so Lite only connects to public ones, at most 10:
-`wss://` only, no credentials, no literal IP, no `localhost`, `*.local` or
-`*.internal` name, and a hostname whose A and AAAA records (looked up with a
-2 second limit) are all public. A name that resolves to a loopback, private,
-link-local, unique-local, CGNAT, multicast, reserved or IPv4-mapped private
-address, or that does not resolve, is skipped. `NOSTR_ZAP_RELAYS` is the
-operator's and trusted, so it is not checked. The connections are closed after
-each publish. NWC publishes on `payment_received`. Spark publishes from
+goes to the request's `relays` that are well-known public relays and to
+`NOSTR_ZAP_RELAYS`. The request's relays are chosen by the payer, and the relay
+pool resolves a name again when it connects, so checking a name's addresses
+first cannot stop a host that answers public, then private (DNS rebinding).
+Lite therefore keeps a payer-named relay only when it is `wss://` on the
+default port, without credentials, and its hostname is one of the built-in
+`KNOWN_PUBLIC_RELAYS` in `src/zaps/zapper.ts` (`relay.damus.io`, `nos.lol`,
+`relay.primal.net`, `relay.nostr.band`, `relay.snort.social`, `nostr.wine`,
+`nostr.mom`); it publishes to that relay's canonical URL. Every other
+payer-named relay is dropped without a lookup. `NOSTR_ZAP_RELAYS` is the
+operator's and trusted, so it is used as configured. The connections are
+closed after each publish. NWC publishes on `payment_received`. Spark publishes from
 the write that settles the invoice, the webhook or the verify-time
 reconciliation, whichever settles it first. The settlement is write-once, so
 there is one receipt per invoice. Publishing never delays or fails a
