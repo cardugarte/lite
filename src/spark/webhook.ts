@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { DB } from "../db/db.ts";
 import { logger } from "../logger.ts";
 import { verifySparkSignature } from "./hmac.ts";
+import { runSettledHook, type SparkSettledHook } from "../zaps/zapper.ts";
 import { decideSparkSettlement, redactPayload } from "./settlement.ts";
 import type { SettlementLog } from "./settlement.ts";
 
@@ -37,12 +38,14 @@ function emit(entry: SettlementLog, payload: unknown): void {
  * `POST /spark/webhook`. A preimage alone is not proof: the transfer must be
  * completed, the invoice Spark-minted, and the receiver key must match. See
  * `settlement.ts` for the decision table. `now` is Lite's clock; the payload
- * timestamp is ignored.
+ * timestamp is ignored. `onSettled` runs, without being awaited, for the delivery
+ * that wrote the settlement and for no other (the zap receipt hangs on it).
  */
 export function createSparkWebhookApp(
   db: DB,
   webhookSecret: string,
   now: () => Date = () => new Date(),
+  options: { onSettled?: SparkSettledHook } = {},
 ) {
   const hono = new Hono();
 
@@ -74,6 +77,7 @@ export function createSparkWebhookApp(
           event: "spark_webhook_settled",
           payment_hash: decision.paymentHash,
         });
+        runSettledHook(options.onSettled, decision.paymentHash);
       } else {
         logger.debug("spark invoice already settled", {
           event: "spark_webhook_already_settled",

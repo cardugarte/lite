@@ -7,6 +7,8 @@ const SIGNATURE_GROUPS = 104;
 /** Tagged field types: the bech32 character at this index (`p` is 1, `x` is 6). */
 const TAG_PAYMENT_HASH = 1;
 const TAG_EXPIRY = 6;
+const TAG_DESCRIPTION = 13;
+const TAG_DESCRIPTION_HASH = 23;
 /** BOLT11: an invoice without an `x` field expires one hour after its timestamp. */
 const DEFAULT_EXPIRY_SECS = 3600;
 
@@ -73,6 +75,20 @@ export function paymentHashFromBolt11(invoice: string): string {
   if (!field) throw new Error("invoice missing payment_hash");
   const bytes = convertBits(field.data, 5, 8, false);
   return bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The `d` field as UTF-8 text, or null when the invoice has none. */
+export function descriptionFromBolt11(invoice: string): string | null {
+  const field = parseInvoice(invoice).fields.find(({ type }) => type === TAG_DESCRIPTION);
+  if (!field) return null;
+  return new TextDecoder().decode(new Uint8Array(convertBits(field.data, 5, 8, false)));
+}
+
+/** The `h` field as lowercase hex, or null when the invoice has none. */
+export function descriptionHashFromBolt11(invoice: string): string | null {
+  const field = parseInvoice(invoice).fields.find(({ type }) => type === TAG_DESCRIPTION_HASH);
+  if (!field) return null;
+  return convertBits(field.data, 5, 8, false).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export type Bolt11Expiry = {

@@ -45,6 +45,10 @@ function hexToGroups(hex: string): number[] {
   return groups;
 }
 
+function bytesToGroups(bytes: Uint8Array): number[] {
+  return hexToGroups([...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join(""));
+}
+
 const field = (type: string, data: number[]): number[] => [
   CHARSET.indexOf(type),
   data.length >> 5,
@@ -63,11 +67,17 @@ export function makeInvoice(parts: {
   timestamp: number;
   /** Expiry in seconds. Left out, the invoice has no `x` field and the BOLT11 default of 3600 applies. */
   expirySecs?: number;
+  /** The `d` field: a UTF-8 description. */
+  description?: string;
+  /** The `h` field: a 32-byte description hash, hex. */
+  descriptionHash?: string;
   signature?: number[];
 }): string {
   const data = [
     ...intToGroups(parts.timestamp, 7),
     ...field("p", hexToGroups(parts.paymentHash)),
+    ...(parts.description === undefined ? [] : field("d", bytesToGroups(new TextEncoder().encode(parts.description)))),
+    ...(parts.descriptionHash === undefined ? [] : field("h", hexToGroups(parts.descriptionHash))),
     ...(parts.expirySecs === undefined ? [] : field("x", intToGroups(parts.expirySecs))),
     ...(parts.signature ?? new Array<number>(104).fill(0)),
   ];

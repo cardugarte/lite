@@ -20,6 +20,7 @@ import {
   warmUpSparkMinter,
 } from "./spark/breezMinter.ts";
 import { createSparkReconciler } from "./spark/reconcile.ts";
+import { createSparkZapReceiptHook, createZapReceiptPublisher } from "./zaps/zapper.ts";
 import { createSspClient } from "./spark/ssp.ts";
 
 await runMigration();
@@ -28,7 +29,9 @@ await runMigration();
 // re-verify. Fire-and-forget: the notifier never throws and never blocks a settlement.
 const settlementNotifier = createSettlementNotifier({ origins: APP_ORIGINS });
 const db = new DB(DATABASE_URL, { onFirstSettlement: settlementNotifier.notify });
-const nwcPool = new NWCPool(db);
+// One publisher signs every receipt, NWC and Spark alike, with the key the well-known answer advertises.
+const publishZapReceipt = createZapReceiptPublisher();
+const nwcPool = new NWCPool(db, undefined, undefined, publishZapReceipt);
 await nwcPool.init();
 const sparkMinter = BREEZ_API_KEY && SPARK_MINTER_MNEMONIC && SPARK_WEBHOOK_SECRET
   ? createBreezSparkMinter({
@@ -51,12 +54,16 @@ if (sparkMinter) {
   ]);
 }
 
+// The receipt of a Spark zap goes out when this process settles its invoice, by webhook or by reconciliation.
+const onSparkSettled = createSparkZapReceiptHook({ db, publish: publishZapReceipt });
+
 // A paid Spark invoice whose webhook was lost is settled from the SSP list when
 // someone asks for its status. It exists wherever the minter does.
 const sparkReconciler = sparkMinter
   ? createSparkReconciler({
     db,
     ssp: createSspClient({ getSigner: createBreezIdentitySigner({ mnemonic: SPARK_MINTER_MNEMONIC }) }),
+    onSettled: onSparkSettled,
   })
   : undefined;
 
@@ -66,6 +73,7 @@ const hono = buildApp({
   sparkMinter,
   sparkReconciler,
   sparkWebhookSecret: SPARK_WEBHOOK_SECRET,
+  onSparkSettled,
 });
 
 Deno.serve({ port: PORT }, hono.fetch);

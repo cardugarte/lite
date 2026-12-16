@@ -1,9 +1,11 @@
 import "./test_setup.ts";
 import { expect } from "jsr:@std/expect";
+import { finalizeEvent, generateSecretKey } from "@nostr/tools";
 import { nwc } from "npm:@getalby/sdk";
 import { sha256 } from "npm:@noble/hashes@1.3.1/sha256";
 import { bytesToHex, hexToBytes } from "npm:@noble/hashes@1.3.1/utils";
 import { INVOICE_EXPIRY_SECS } from "./constants.ts";
+import { descriptionFromBolt11, descriptionHashFromBolt11 } from "./spark/bolt11.ts";
 import type { DB } from "./db/db.ts";
 import { createLnurlApp } from "./lnurlp.ts";
 import { logger } from "./logger.ts";
@@ -821,3 +823,201 @@ Deno.test("a Spark invoice exactly at the Travelsats wallet limit is minted", as
   expect((await res.json()).pr).toEqual("lnbc1sparkinvoice");
   expect(minted.map((m) => m.amountSats)).toEqual([2_000_000]);
 });
+
+// ---------------------------------------------------------------------------
+// Zaps (NIP-57). The invoice commits to the exact zap request the payer sent:
+// an NWC invoice by `description_hash`, a Spark invoice (the SDK cannot set a
+// hash) by carrying the raw request as its description. Lite never mints an
+// invoice that does not carry the commitment.
+// ---------------------------------------------------------------------------
+
+const ZAP_KEY = generateSecretKey();
+const ZAP_AMOUNT_MSATS = 21_000;
+const TIMESTAMP = 1_790_000_000;
+
+function zapRequestRaw(content: string, over: { amount?: string; tamper?: boolean } = {}): string {
+  const event = finalizeEvent({
+    kind: 9734,
+    created_at: TIMESTAMP,
+    content,
+    tags: [
+      ["p", "aa".repeat(32)],
+      ["e", "bb".repeat(32)],
+      ["amount", over.amount ?? String(ZAP_AMOUNT_MSATS)],
+      ["relays", "wss://relay.one"],
+    ],
+  }, ZAP_KEY);
+  return JSON.stringify(over.tamper ? { ...event, content: content + "!" } : event);
+}
+
+const zapCallback = (username: string, raw: string, amount = ZAP_AMOUNT_MSATS) =>
+  `/${username}/callback?amount=${amount}&nostr=${encodeURIComponent(raw)}`;
+
+// A request with characters that a second decodeURIComponent would corrupt or reject.
+const AWKWARD_CONTENT = "100% sure \u00e1\u00e9 \ud83d\ude80 a+b";
+
+type StoredZapInvoice = { description?: string; invoice: string; metadata?: unknown };
+
+function sparkZapHarness(over: { invoice?: (memo: string) => string } = {}) {
+  const memos: string[] = [];
+  const stored: StoredZapInvoice[] = [];
+  const minter: SparkMinter = {
+    async createInvoice(input) {
+      memos.push(input.memo);
+      const invoice = over.invoice
+        ? over.invoice(input.memo)
+        : makeInvoice({ paymentHash: PAYMENT_HASH, timestamp: TIMESTAMP, description: input.memo });
+      return { invoice, paymentHash: PAYMENT_HASH, receiverPubkey: ROW_PUBKEY };
+    },
+  };
+  const db = {
+    findUser: async () => sparkUser(),
+    createInvoice: async (_userId: number, transaction: StoredZapInvoice) => {
+      stored.push(transaction);
+    },
+  } as unknown as DB;
+  return { app: createLnurlApp(db, minter), memos, stored };
+}
+
+Deno.test("a Spark zap is minted with the raw zap request, byte for byte, as the invoice description", async () => {
+  const { app, memos, stored } = sparkZapHarness();
+  const raw = zapRequestRaw(AWKWARD_CONTENT);
+  const res = await app.request(zapCallback("alice", raw));
+  const body = await res.json();
+  expect(body.status).toBeUndefined();
+  expect(memos).toEqual([raw]);
+  expect(stored.length).toEqual(1);
+  expect(stored[0].description).toEqual(raw);
+  expect(descriptionFromBolt11(stored[0].invoice)).toEqual(raw);
+  expect((stored[0].metadata as { nostr_raw: string }).nostr_raw).toEqual(raw);
+});
+
+Deno.test("a Spark zap request too long for a BOLT11 description is refused and nothing is minted", async () => {
+  const { app, memos, stored } = sparkZapHarness();
+  const raw = zapRequestRaw("x".repeat(700));
+  expect(new TextEncoder().encode(raw).length).toBeGreaterThan(639);
+  const body = await (await app.request(zapCallback("alice", raw))).json();
+  expect(body).toEqual({ status: "ERROR", reason: "Zap request too long for this wallet" });
+  expect(memos).toEqual([]);
+  expect(stored).toEqual([]);
+});
+
+Deno.test("a Spark invoice whose description is not the zap request is never returned or stored", async () => {
+  const { app, stored } = sparkZapHarness({
+    invoice: () => makeInvoice({ paymentHash: PAYMENT_HASH, timestamp: TIMESTAMP, description: "something else" }),
+  });
+  const body = await (await app.request(zapCallback("alice", zapRequestRaw("hi")))).json();
+  expect(body.status).toEqual("ERROR");
+  expect(body.pr).toBeUndefined();
+  expect(stored).toEqual([]);
+});
+
+function nwcZapHarness(over: { invoice?: (descriptionHash: string | undefined) => string } = {}) {
+  const requests: Array<{ description?: string; description_hash?: string; metadata?: unknown }> = [];
+  const stored: StoredZapInvoice[] = [];
+  const original = nwc.NWCClient.prototype.makeInvoice;
+  nwc.NWCClient.prototype.makeInvoice = async function (
+    request: { amount?: number; description?: string; description_hash?: string; metadata?: unknown },
+  ) {
+    requests.push({
+      description: request.description,
+      description_hash: request.description_hash,
+      metadata: request.metadata,
+    });
+    const invoice = over.invoice
+      ? over.invoice(request.description_hash)
+      : makeInvoice({ paymentHash: PAYMENT_HASH, timestamp: TIMESTAMP, descriptionHash: request.description_hash });
+    return { invoice, payment_hash: PAYMENT_HASH, amount: request.amount ?? 0 } as nwc.Nip47Transaction;
+  } as typeof nwc.NWCClient.prototype.makeInvoice;
+  const db = {
+    findUser: async () => nwcUser(),
+    createInvoice: async (_userId: number, transaction: StoredZapInvoice) => {
+      stored.push(transaction);
+    },
+  } as unknown as DB;
+  return {
+    app: createLnurlApp(db, minterThatMustNotRun()),
+    requests,
+    stored,
+    restore: () => {
+      nwc.NWCClient.prototype.makeInvoice = original;
+    },
+  };
+}
+
+Deno.test("an NWC zap is minted with description_hash set to the sha256 of the raw zap request", async () => {
+  const h = nwcZapHarness();
+  try {
+    const raw = zapRequestRaw(AWKWARD_CONTENT);
+    const body = await (await h.app.request(zapCallback("bob", raw))).json();
+    expect(body.status).toBeUndefined();
+    expect(h.requests.length).toEqual(1);
+    expect(h.requests[0].description_hash).toEqual(hashOfText(raw));
+    expect((h.requests[0].metadata as { nostr_raw: string }).nostr_raw).toEqual(raw);
+    expect(descriptionHashFromBolt11(h.stored[0].invoice)).toEqual(hashOfText(raw));
+  } finally {
+    h.restore();
+  }
+});
+
+Deno.test("an NWC wallet that ignores description_hash never has its invoice returned or stored", async () => {
+  const h = nwcZapHarness({ invoice: () => makeInvoice({ paymentHash: PAYMENT_HASH, timestamp: TIMESTAMP }) });
+  try {
+    const body = await (await h.app.request(zapCallback("bob", zapRequestRaw("hi")))).json();
+    expect(body.status).toEqual("ERROR");
+    expect(body.pr).toBeUndefined();
+    expect(h.stored).toEqual([]);
+  } finally {
+    h.restore();
+  }
+});
+
+Deno.test("an invalid zap request or one whose amount differs from the callback is refused before any mint", async () => {
+  const spark = sparkZapHarness();
+  const nwcH = nwcZapHarness();
+  try {
+    const cases: Array<[string, string, number]> = [
+      ["a request whose signature does not match", zapRequestRaw("hi", { tamper: true }), ZAP_AMOUNT_MSATS],
+      ["an amount tag that is not the callback amount", zapRequestRaw("hi", { amount: "22000" }), ZAP_AMOUNT_MSATS],
+      ["not JSON", "not json", ZAP_AMOUNT_MSATS],
+    ];
+    for (const [label, raw, amount] of cases) {
+      for (const harness of [spark, nwcH]) {
+        const username = harness === spark ? "alice" : "bob";
+        const body = await (await harness.app.request(zapCallback(username, raw, amount))).json();
+        expect({ label, status: body.status, reason: typeof body.reason, pr: body.pr }).toEqual({
+          label,
+          status: "ERROR",
+          reason: "string",
+          pr: undefined,
+        });
+      }
+    }
+    expect(spark.memos).toEqual([]);
+    expect(nwcH.requests).toEqual([]);
+    expect(spark.stored).toEqual([]);
+    expect(nwcH.stored).toEqual([]);
+    const mismatch = await (await spark.app.request(zapCallback("alice", zapRequestRaw("hi", { amount: "22000" })))).json();
+    expect(mismatch.reason).toEqual("Zap request amount does not match the requested amount.");
+  } finally {
+    nwcH.restore();
+  }
+});
+
+Deno.test("a callback without a zap request keeps the comment as the description, for NWC and Spark", async () => {
+  const spark = sparkZapHarness({ invoice: () => "lnbc1sparkinvoice" });
+  const body = await (await spark.app.request("/alice/callback?amount=21000&comment=hi")).json();
+  expect(body.pr).toEqual("lnbc1sparkinvoice");
+  expect(spark.memos).toEqual(["hi"]);
+  expect((spark.stored[0].metadata as Record<string, unknown>).nostr_raw).toBeUndefined();
+
+  const h = nwcZapHarness({ invoice: () => "lnbc1nwcinvoice" });
+  try {
+    expect((await (await h.app.request("/bob/callback?amount=21000&comment=hi")).json()).pr).toEqual("lnbc1nwcinvoice");
+    expect(h.requests).toEqual([{ description: "hi", description_hash: undefined, metadata: { comment: "hi" } }]);
+  } finally {
+    h.restore();
+  }
+});
+
+const hashOfText = (text: string) => bytesToHex(sha256(new TextEncoder().encode(text)));

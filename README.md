@@ -21,6 +21,7 @@ the minter's receive requests at the moment someone asks for its status; see
 - [Configuration](#configuration)
 - [CORS](#cors)
 - [Settlement and detection events](#settlement-and-detection-events)
+- [Zaps (NIP-57)](#zaps-nip-57)
 - [Operations](#operations)
 - [Development](#development)
 - [Deployment](#deployment)
@@ -32,7 +33,7 @@ the minter's receive requests at the moment someone asks for its status; see
 | Route | Purpose |
 |-------|---------|
 | `GET /.well-known/lnurlp/:username` | LNURL-pay request. The address in the metadata is `username@<LNURL domain>`; the callback uses `BASE_URL`. |
-| `GET /lnurlp/:username/callback` | Mints an invoice that expires after `INVOICE_EXPIRY_SECS` (default 300). Spark users get a Spark invoice for their identity key, NWC users an NWC invoice. |
+| `GET /lnurlp/:username/callback` | Mints an invoice that expires after `INVOICE_EXPIRY_SECS` (default 300). Spark users get a Spark invoice for their identity key, NWC users an NWC invoice. With a `nostr` zap request, see [Zaps](#zaps-nip-57). |
 | `GET /lnurlp/:username/verify/:payment_hash` | LUD-21 verification, see [Verify](#verify-lud-21). |
 | `GET /.well-known/nostr.json` | NIP-05. |
 
@@ -175,7 +176,8 @@ Names only; set secrets in the environment, never in the repository. Copy
 | `BREEZ_API_KEY` | with minter | Server-side Breez API key for the minter. Never ship it in a client bundle. |
 | `SPARK_MINTER_DATABASE_URL` | no | Connection string for the minter's own storage. Default: `DATABASE_URL` with the search path pinned to the `breez_minter` schema. See [Minter storage](#minter-storage). |
 | `INVOICE_EXPIRY_SECS` | no | Seconds an invoice Lite mints stays payable, for Spark (`expirySecs`) and NWC (`make_invoice` `expiry`). Default 300, the limit the app's payment countdown shows. A whole number from 1 to 4294967295; anything else stops Lite at startup. Without an explicit expiry the Spark SDK mints 30-day invoices. |
-| `NOSTR_NIP57_PRIVATE_KEY` | no | Zapper key, see [NIP-57](https://github.com/nostr-protocol/nips/blob/master/57.md). |
+| `NOSTR_NIP57_PRIVATE_KEY` | no | Zapper key, see [NIP-57](https://github.com/nostr-protocol/nips/blob/master/57.md). It signs every zap receipt, and its public key is the `nostrPubkey` the well-known answer advertises. Without it no address advertises zaps and no receipt is published. |
+| `NOSTR_ZAP_RELAYS` | no | Comma-separated relay URLs (`wss://...`) every zap receipt is also published to, on top of the well-known public relays the zap request names. Trusted: used as configured. For example the app's own relay. Unset: the request's well-known public relays only. |
 | `LOG_LEVEL` | no | Log detail. |
 | `PORT` | no | Listen port. Default 8080. |
 | `LITE_TEST_DATABASE_URL` | tests | Disposable Postgres for `deno task test:integration`. Never a real database. |
@@ -258,6 +260,52 @@ observed on mainnet on 2026-10-04; [ADR 0014](https://github.com/cardugarte/trav
 (minting through the Spark SDK and querying the request by id), and the halt
 condition if the list stops serving this.
 
+## Zaps (NIP-57)
+
+`GET /.well-known/lnurlp/:username` advertises `allowsNostr` and `nostrPubkey`
+for NWC and Spark addresses when `NOSTR_NIP57_PRIVATE_KEY` is set. A destination
+that cannot produce receipts does not advertise them.
+
+The callback takes the zap request in `nostr`. Lite checks it the way NIP-57
+Appendix D asks: kind 9734, a valid id and signature, exactly one `p` tag, at
+most one `e` tag, a `relays` tag, and an `amount` tag equal to the callback
+`amount`. A request that fails answers `{"status":"ERROR","reason":"..."}`.
+Every hash and receipt is made from the exact string the payer sent (read once,
+URL-decoded once), never from a re-serialized event.
+
+The invoice commits to that string:
+
+| Destination | Commitment |
+|-------------|------------|
+| NWC | `make_invoice` with `description_hash` = SHA-256 of the raw zap request. |
+| Spark | The Breez SDK cannot set a description hash, so the raw zap request is the invoice **description**. A BOLT11 description holds 639 bytes at most; a longer request answers `Zap request too long for this wallet` and nothing is minted. |
+
+After minting, Lite decodes the invoice it got back. If it does not carry the
+commitment (an NWC wallet that ignores `description_hash`, a changed Spark
+description) the answer is an error, and the invoice is neither returned nor
+stored. The raw request is kept as `invoices.metadata.nostr_raw`.
+
+When the invoice is paid, Lite publishes a kind 9735 receipt signed by the
+`nostrPubkey` key: tags `p`, `e`, `a` and `k` copied from the request, `P` (the
+request's author), `bolt11`, `description` (the raw request) and `preimage`. It
+goes to the request's `relays` that are well-known public relays and to
+`NOSTR_ZAP_RELAYS`. The request's relays are chosen by the payer, and the relay
+pool resolves a name again when it connects, so checking a name's addresses
+first cannot stop a host that answers public, then private (DNS rebinding).
+Lite therefore keeps a payer-named relay only when it is `wss://` on the
+default port, without credentials, and its hostname is one of the built-in
+`KNOWN_PUBLIC_RELAYS` in `src/zaps/zapper.ts` (`relay.damus.io`, `nos.lol`,
+`relay.primal.net`, `relay.nostr.band`, `relay.snort.social`, `nostr.wine`,
+`nostr.mom`); it publishes to that relay's canonical URL. Every other
+payer-named relay is dropped without a lookup. `NOSTR_ZAP_RELAYS` is the
+operator's and trusted, so it is used as configured. The connections are
+closed after each publish. NWC publishes on `payment_received`. Spark publishes from
+the write that settles the invoice, the webhook or the verify-time
+reconciliation, whichever settles it first. The settlement is write-once, so
+there is one receipt per invoice. Publishing never delays or fails a
+settlement, and a failed publish is logged (`zap_receipt_publish_failed`,
+`zap_receipt_failed`) and not retried.
+
 ### Settlement notice to the app
 
 The first time Lite records an invoice as settled, it tells the Travelsats app
@@ -319,6 +367,8 @@ log events (the `event` field):
 | `spark_settlement_missing` | warn | Verify saw a Spark invoice unsettled more than 5 minutes after creation, and Lite could not ask the SSP or the SSP could not answer. Once per payment hash per process, at most 1,000 hashes tracked. |
 | `settlement_notice_sent` | info | The app accepted a settlement notice (`attempts` says how many tries it took). |
 | `settlement_notice_failed` | warn | A settlement notice was given up on after its bounded retries, or on a `4xx`. Carries the payment hash and `attempts`, never the secret or the signature. |
+| `zap_receipt_publish_failed` | error | A zap receipt reached none of its relays. Carries the event id, payment hash and relays, never the preimage. |
+| `zap_receipt_failed` | error | The receipt could not be built or published (`errorName` only). The settlement stands. |
 | `nwc_preimage_mismatch` | warn | An NWC lookup that reported the invoice settled, or a notification, carried a preimage that does not hash to the payment hash. |
 
 The webhook rows above also appear with `source: "ssp_list"` when the SSP list,

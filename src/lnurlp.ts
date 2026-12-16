@@ -1,14 +1,26 @@
-import { Event } from "@nostr/tools";
-import { validateZapRequest } from "@nostr/tools/nip57";
 import { Hono } from "hono";
 import { nwc } from "npm:@getalby/sdk";
 import { logger } from "./logger.ts";
 import { BASE_URL, INVOICE_EXPIRY_SECS } from "./constants.ts";
 import { DB } from "./db/db.ts";
 import { createMissingSettlementReporter, verifyInvoiceSettlement } from "./lud21-verify.ts";
+import { descriptionFromBolt11, descriptionHashFromBolt11 } from "./spark/bolt11.ts";
 import { isSparkUser, SPARK_MAX_RECEIVE_SATS } from "./spark/destination.ts";
 import type { SparkMinter } from "./spark/minter.ts";
 import type { SparkReconciler } from "./spark/reconcile.ts";
+import { fitsBolt11Description, parseZapRequest, zapRequestDescriptionHash } from "./zaps/zapper.ts";
+
+const ZAP_TOO_LONG = "Zap request too long for this wallet";
+const ZAP_NOT_COMMITTED = "The wallet did not commit the invoice to the zap request.";
+
+/** True when `read` yields `expected`; an invoice that cannot be decoded is never a match. */
+function carries<T>(read: () => T, expected: T): boolean {
+  try {
+    return read() === expected;
+  } catch {
+    return false;
+  }
+}
 
 export type LnurlAppOptions = {
   /** Seconds an invoice stays payable. Defaults to the `INVOICE_EXPIRY_SECS` setting. */
@@ -37,7 +49,9 @@ export function createLnurlApp(
       const amount = c.req.query("amount");
       const comment = c.req.query("comment") || "";
       const payerData = c.req.query("payerdata") ? JSON.parse(c.req.query("payerdata") || "") : null;
-      const nostr = c.req.query("nostr") ? decodeURIComponent(c.req.query("nostr") || "") : null;
+      // Hono has already URL-decoded the value once. These are the exact bytes the payer
+      // signed, and the only string a hash or a receipt may be made from.
+      const nostr = c.req.query("nostr") || null;
 
       logger.debug("LNURLp callback", { username, amount, comment, payer_data: payerData, nostr });
 
@@ -45,23 +59,22 @@ export function createLnurlApp(
         throw new Error("No amount provided");
       }
 
-      let zapRequest: Event | undefined
-      if (nostr) {
-        const zapValidationError = validateZapRequest(nostr)
-        if (zapValidationError) {
-          throw new Error(zapValidationError);
-        }
-        zapRequest = JSON.parse(nostr)
+      const zap = nostr ? parseZapRequest(nostr, +amount) : null;
+      if (zap && !zap.ok) {
+        return c.json({ status: "ERROR", reason: zap.reason });
       }
+      const zapRequest = zap?.ok ? zap.zap : undefined;
 
-      const description = zapRequest ? zapRequest.content : comment;
+      // A zap is minted with the request as the invoice's commitment (NIP-57 Appendix D):
+      // a Spark invoice carries it as its description, an NWC invoice as its description hash.
+      const description = zapRequest ? zapRequest.event.content : comment;
 
       const user = await db.findUser(username);
       const amountMsats = Math.floor(+amount / 1000) * 1000;
       const metadata = {
         comment: comment || undefined,
         payer_data: payerData || undefined,
-        nostr: zapRequest || undefined,
+        nostr_raw: zapRequest?.raw,
       };
 
       if (isSparkUser(user)) {
@@ -74,15 +87,23 @@ export function createLnurlApp(
         if (Math.floor(+amount / 1000) > SPARK_MAX_RECEIVE_SATS) {
           throw new Error(`amount above the ${SPARK_MAX_RECEIVE_SATS} sat limit of this wallet`);
         }
+        // The SDK cannot set a description hash, so the whole request is the description.
+        if (zapRequest && !fitsBolt11Description(zapRequest.raw)) {
+          return c.json({ status: "ERROR", reason: ZAP_TOO_LONG });
+        }
+        const sparkDescription = zapRequest ? zapRequest.raw : description;
         const minted = await sparkMinter.createInvoice({
           receiverIdentityPubkey: user.sparkIdentityPubkey,
           amountSats: Math.floor(+amount / 1000),
-          memo: description,
+          memo: sparkDescription,
           expirySecs: invoiceExpirySecs,
         });
+        if (zapRequest && !carries(() => descriptionFromBolt11(minted.invoice), zapRequest.raw)) {
+          return c.json({ status: "ERROR", reason: ZAP_NOT_COMMITTED });
+        }
         await db.createInvoice(user.id, {
           amount: amountMsats,
-          description,
+          description: sparkDescription,
           invoice: minted.invoice,
           payment_hash: minted.paymentHash,
           metadata,
@@ -105,12 +126,18 @@ export function createLnurlApp(
         nostrWalletConnectUrl: user.connectionSecret,
       });
 
+      const descriptionHash = zapRequest ? zapRequestDescriptionHash(zapRequest.raw) : undefined;
       const transaction = await nwcClient.makeInvoice({
         amount: amountMsats,
         description,
+        ...(descriptionHash ? { description_hash: descriptionHash } : {}),
         metadata,
         expiry: invoiceExpirySecs,
       });
+      // A wallet that ignores `description_hash` would hand back an invoice the payer must reject.
+      if (descriptionHash && !carries(() => descriptionHashFromBolt11(transaction.invoice), descriptionHash)) {
+        return c.json({ status: "ERROR", reason: ZAP_NOT_COMMITTED });
+      }
 
       await db.createInvoice(user.id, transaction, { by: "nwc" });
 

@@ -45,7 +45,8 @@ deno task cache
     its receive webhook and to sign the SSP session.
   - Lite does NOT use the SDK for usernames. Its own routes and tables store
     them. The SDK in the app calls those routes to register or recover an address.
-- **nwc/nwcPool.ts**: Manages NWC client subscriptions for all users, handles payment notifications and zap publishing. Skips spark rows.
+- **nwc/nwcPool.ts**: Manages NWC client subscriptions for all users, handles payment notifications and hands zap receipts to the shared publisher. Skips spark rows.
+- **zaps/zapper.ts**: NIP-57 for both wallet kinds: zap request validation, the invoice commitment (NWC `description_hash`, Spark description), the receipt and its publisher, and the Spark settlement hook (webhook and reconcile call it only for the write that settled the invoice).
 - **well-known/**: Serves `.well-known/lnurlp` and `.well-known/nostr.json` endpoints
 
 ### Database
@@ -61,7 +62,9 @@ Uses Drizzle ORM with PostgreSQL:
 2. NWCPool subscribes to payment notifications for the user's wallet
 3. LNURL-pay callback creates an invoice via NWC `makeInvoice` and stores the row
 4. `payment_received` marks the row settled (awaited) and may publish a zap,
-   but only when the notification's preimage hashes to its payment hash
+   but only when the notification's preimage hashes to its payment hash.
+   A Spark invoice settled by webhook or reconcile publishes its receipt the
+   same way, once (the settlement write is write-once)
 5. LUD-21 `GET /lnurlp/:user/verify/:payment_hash`: if the row is unpaid, ask
    the **owner** wallet with NWC `lookupInvoice` (Hub). Persist the preimage
    only when the wallet reports the invoice settled (a positive `settled_at` or

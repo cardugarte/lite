@@ -4,6 +4,7 @@ import { sha256 } from "npm:@noble/hashes@1.3.1/sha256";
 import { bytesToHex, hexToBytes } from "npm:@noble/hashes@1.3.1/utils";
 import type { DB } from "../db/db.ts";
 import { captureLogs, entriesFor } from "../test_logs.ts";
+import type { ZapReceiptInput } from "../zaps/zapper.ts";
 import { NWCPool } from "./nwcPool.ts";
 
 /** The payment hash a preimage proves, computed here and not by the code under test. */
@@ -162,4 +163,51 @@ Deno.test("no notification log line carries the preimage, on success or on a rep
     const { raw } = await captureLogs(() => deliver(received(PREIMAGE_A)));
     expect({ failing, leaked: raw.includes(PREIMAGE_A) }).toEqual({ failing, leaked: false });
   }
+});
+
+// ---- the zap receipt of an NWC payment goes through the shared publisher ----
+
+Deno.test("publishZap hands the raw zap request, the invoice and the settlement time to the shared publisher", async () => {
+  const sent: ZapReceiptInput[] = [];
+  const pool = new NWCPool(
+    { getAllUsers: async () => [] } as unknown as DB,
+    async (secret) => secret,
+    () => ({ subscribeNotifications: () => undefined }),
+    async (receipt) => {
+      sent.push(receipt);
+    },
+  );
+  const raw = '{"kind":9734,"note":"exact bytes, with  spaces"}';
+  const transaction = (metadata: unknown) => ({
+    invoice: "lnbc1nwcinvoice",
+    payment_hash: hashOf(PREIMAGE_A),
+    preimage: PREIMAGE_A,
+    settled_at: 1_700_000_000,
+    metadata,
+  }) as unknown as Parameters<NWCPool["publishZap"]>[1];
+
+  await pool.publishZap(5, transaction({ nostr_raw: raw }));
+  // An invoice minted before this change stored the parsed event.
+  await pool.publishZap(5, transaction({ nostr: { kind: 9734, content: "legacy" } }));
+  await pool.publishZap(5, transaction({ comment: "a tip" }));
+  await pool.publishZap(5, transaction(undefined));
+
+  expect(sent).toEqual([
+    {
+      zapRequestRaw: raw,
+      bolt11: "lnbc1nwcinvoice",
+      preimage: PREIMAGE_A,
+      paidAt: new Date(1_700_000_000_000),
+      paymentHash: hashOf(PREIMAGE_A),
+      userId: 5,
+    },
+    {
+      zapRequestRaw: JSON.stringify({ kind: 9734, content: "legacy" }),
+      bolt11: "lnbc1nwcinvoice",
+      preimage: PREIMAGE_A,
+      paidAt: new Date(1_700_000_000_000),
+      paymentHash: hashOf(PREIMAGE_A),
+      userId: 5,
+    },
+  ]);
 });
