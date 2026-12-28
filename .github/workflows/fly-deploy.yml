@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: denoland/setup-deno@v2
         with:
-          deno-version: 2.9.7 # keep in sync with the Dockerfile
+          deno-version: 2.9.10 # keep in sync with the Dockerfile
       - run: deno check src/main.ts
       - run: deno task test
       - run: deno task test:integration

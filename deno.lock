@@ -1,7 +1,7 @@
 {
   "version": "5",
   "specifiers": {
-    "jsr:@hono/hono@^4.5.5": "4.5.5",
+    "jsr:@hono/hono@^4.13.28": "4.13.28",
     "jsr:@nostr/tools@^2.10.3": "2.10.3",
     "jsr:@std/assert@^1.0.6": "1.0.6",
     "jsr:@std/dotenv@*": "0.225.2",
@@ -23,8 +23,8 @@
     "npm:postgres@3.4.5": "3.4.5"
   },
   "jsr": {
-    "@hono/hono@4.5.5": {
-      "integrity": "e5a63b5f535475cd80974b65fed23a138d0cbb91fe1cc9a17a7c7278e835c308"
+    "@hono/hono@4.13.28": {
+      "integrity": "3899012cb785ca0eaa6c6967ef1890375d6445b1093a2664e4e1a74d4be0c3de"
     },
     "@nostr/tools@2.10.3": {
       "integrity": "cced46a3f7a52906bda5e7c4c9576b960618489f87faf468179557da7d8d74c2",
@@ -1242,7 +1242,7 @@
   },
   "workspace": {
     "dependencies": [
-      "jsr:@hono/hono@^4.5.5",
+      "jsr:@hono/hono@^4.13.28",
       "jsr:@nostr/tools@^2.10.3",
       "npm:drizzle-kit@0.24.2",
       "npm:drizzle-orm@0.33.0",
