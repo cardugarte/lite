@@ -1,4 +1,4 @@
-FROM denoland/deno:2.9.7 AS builder
+FROM denoland/deno:2.9.10 AS builder
 WORKDIR /app
 COPY . .
 
