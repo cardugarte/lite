@@ -13,6 +13,12 @@ import {
   usernameProblem,
 } from "./db/userValues.ts";
 import { logger } from "./logger.ts";
+import {
+  assessNwcBindCapabilities,
+  readNwcBindCapabilities,
+  type NwcCapabilityRead,
+  type ReadNwcCapabilities,
+} from "./nwc/nwcCapabilities.ts";
 import { NWCPool } from "./nwc/nwcPool.ts";
 import { routeCreateUser } from "./spark/destination.ts";
 import { isValid32ByteHex } from "./utils.ts";
@@ -69,6 +75,32 @@ function internalError(c: Context, message: string, error: unknown) {
   return c.json(errorEnvelope("internal error"), 500);
 }
 
+/**
+ * After the format check, before any write of connection_secret. A thrown
+ * reader is the same as an unreadable grant. The error is not logged: it can
+ * embed the connection string.
+ */
+async function refuseSpendCapableConnection(
+  c: Context,
+  connectionSecret: string,
+  readCapabilities: ReadNwcCapabilities,
+): Promise<Response | null> {
+  let read: NwcCapabilityRead;
+  try {
+    read = await readCapabilities(connectionSecret);
+  } catch {
+    read = { kind: "unavailable" };
+  }
+  const decision = assessNwcBindCapabilities(read);
+  if (decision.ok) return null;
+  logger.warn("nwc connection refused", { code: decision.code });
+  return c.json({
+    status: "ERROR",
+    reason: decision.error,
+    code: decision.code,
+  }, 400);
+}
+
 /** Parses the request body as a JSON object; the failure is the response to send. */
 async function readJsonObject(
   c: Context,
@@ -86,7 +118,12 @@ async function readJsonObject(
 }
 
 /** Secret-authenticated writes. `now` is Lite's injectable clock. */
-export function createUsersApp(db: DB, nwcPool: NWCPool, now: () => Date = () => new Date()) {
+export function createUsersApp(
+  db: DB,
+  nwcPool: NWCPool,
+  now: () => Date = () => new Date(),
+  readCapabilities: ReadNwcCapabilities = readNwcBindCapabilities,
+) {
   const hono = new Hono();
 
   hono.post("/", async (c) => {
@@ -136,6 +173,8 @@ export function createUsersApp(db: DB, nwcPool: NWCPool, now: () => Date = () =>
       );
       const rejected = await rejectUsername(c, db, username, nostrPubkey.toLowerCase());
       if (rejected) return rejected;
+      const spendRefused = await refuseSpendCapableConnection(c, routed.connectionSecret, readCapabilities);
+      if (spendRefused) return spendRefused;
       const created = await db.createUser({
         npubHex: nostrPubkey.toLowerCase(),
         username,
@@ -205,6 +244,8 @@ export function createUsersApp(db: DB, nwcPool: NWCPool, now: () => Date = () =>
     }
     const secretError = connectionSecretError(connectionSecret);
     if (secretError) return c.json(errorEnvelope(secretError), 400);
+    const spendRefused = await refuseSpendCapableConnection(c, connectionSecret, readCapabilities);
+    if (spendRefused) return spendRefused;
 
     try {
       const result = await db.bindNwcDestination(

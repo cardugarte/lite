@@ -4,6 +4,7 @@ import { LNURL_DOMAIN } from "./constants.ts";
 import { decrypt } from "./db/aesgcm.ts";
 import type { DB } from "./db/db.ts";
 import { logger } from "./logger.ts";
+import type { ReadNwcCapabilities } from "./nwc/nwcCapabilities.ts";
 import { NWCPool } from "./nwc/nwcPool.ts";
 import { createUsersApp } from "./users.ts";
 
@@ -112,13 +113,20 @@ function nwcBody(username = "alice", nostrPubkey = NOSTR, connectionSecret = NWC
   return { connectionSecret, username, nostrPubkey };
 }
 
+/** Existing writes use a receive-only fixture. They never open a relay. */
+const receiveOnlyCapabilities: ReadNwcCapabilities = async () => ({
+  kind: "methods",
+  methods: ["make_invoice", "lookup_invoice", "get_info"],
+});
+
 async function postUsers(
   db: DB,
   headers: Record<string, string>,
   body: unknown,
   pool = mockPool(),
+  readCapabilities: ReadNwcCapabilities = receiveOnlyCapabilities,
 ) {
-  const app = createUsersApp(db, pool as unknown as NWCPool);
+  const app = createUsersApp(db, pool as unknown as NWCPool, () => new Date(), readCapabilities);
   const payload = typeof body === "string" ? body : JSON.stringify(body);
   const res = await app.request("/", {
     method: "POST",
@@ -546,8 +554,9 @@ async function callUsers(
   headers: Record<string, string>,
   body?: unknown,
   pool = mockPool(),
+  readCapabilities: ReadNwcCapabilities = receiveOnlyCapabilities,
 ) {
-  const app = createUsersApp(db, pool as unknown as NWCPool, () => FIXED_NOW);
+  const app = createUsersApp(db, pool as unknown as NWCPool, () => FIXED_NOW, readCapabilities);
   const payload = body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body);
   const res = await app.request(path, { method, headers, body: payload });
   return { res, pool };
@@ -830,7 +839,7 @@ Deno.test("POST /users/nwc-bind replaces the subscription of an NWC row with one
     const OLD_URL = NWC_URL.replace("bdaec861", "cafebabe");
     pool.subscribeUser(OLD_URL, 7);
     const { db } = bindRepo(boundResult(7));
-    const app = createUsersApp(db, pool, () => FIXED_NOW);
+    const app = createUsersApp(db, pool, () => FIXED_NOW, receiveOnlyCapabilities);
     const res = await app.request("/nwc-bind", {
       method: "POST",
       headers: assertedHeaders(),

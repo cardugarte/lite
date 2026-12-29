@@ -74,14 +74,54 @@ carry no CORS headers.
 
 | Route | Body | Result |
 |-------|------|--------|
-| `POST /users` | `{connectionSecret, nostrPubkey, username?}` | Creates an NWC account. `200 {lightningAddress}`. `409` for a taken username, an account that already has an address, or a name another account is registering. A body with `sparkIdentityPubkey` is a `400`: Spark addresses are bound only through the signed register. |
+| `POST /users` | `{connectionSecret, nostrPubkey, username?}` | Creates an NWC account. `200 {lightningAddress}`. `409` for a taken username, an account that already has an address, or a name another account is registering. A body with `sparkIdentityPubkey` is a `400`: Spark addresses are bound only through the signed register. A spend-capable or unreadable NWC grant is a `400` and creates no row (see below). |
 | `POST /users/binding-intents` | `{username, sparkPubkey}` | Creates the intent for the asserted account. `200 {expiresAt}`. `409` reasons: `name already taken`, `account holds a different username`, `pubkey already holds an address`, `name is being registered`. |
-| `POST /users/nwc-bind` | `{connectionSecret}` | Moves the asserted account to NWC in place. `200 {lightningAddress}`; `404 user not found`; `409 name is being registered`. |
+| `POST /users/nwc-bind` | `{connectionSecret}` | Moves the asserted account to NWC in place. `200 {lightningAddress}`; `404 user not found`; `409 name is being registered`. A spend-capable or unreadable NWC grant is a `400` and does not write the row (see below). |
 | `DELETE /users` | none | Removes the asserted account, its invoices, and its intents. `200 {removed: 0 or 1}`. |
 
 Statuses before the route logic: `503` when the server secret is not set, `403`
 when the header is missing or wrong, `400 missing or invalid npub assertion`
 for the account routes.
+
+`POST /users` and `POST /users/nwc-bind` read the connection grant after the
+format check and before writing `connection_secret`. `get_info.methods` is the
+grant when that list is non-empty. Kind 13194 is used only when `get_info`
+returns no list. The two lists are never merged. Alby Hub advertises
+`pay_invoice` on the service info event even for a receive-only app connection,
+so that event is not consulted once `get_info` has returned methods.
+
+A list that contains `pay_invoice`, `pay_keysend`, any `multi_pay_*` method,
+`settle_hold_invoice`, `create_connection`, or any other `pay_*` method is
+refused with HTTP 400 and `code` `NWC_SPENDING_NOT_ALLOWED`. When neither
+source returns a list, the same request is refused with `code`
+`NWC_CAPABILITIES_UNAVAILABLE`. An empty list is not a receive-only proof.
+The row is not written, and the connection string is not logged.
+
+```json
+{"status":"ERROR","reason":"This connection can spend from your wallet. Create a receive-only connection that can only make and look up invoices, then try again.","code":"NWC_SPENDING_NOT_ALLOWED"}
+```
+
+Methods that do not move funds (`get_balance`, `get_budget`, `list_transactions`,
+`make_hold_invoice`, `cancel_hold_invoice`, `sign_message`, `notifications`,
+and the receive set `make_invoice`, `lookup_invoice`, `get_info`) do not by
+themselves refuse the write.
+
+### Scanning stored NWC grants
+
+`deno task nwc:scan` runs inside Lite. It selects rows with `destination = nwc`,
+decrypts each secret with the server's `ENCRYPTION_KEY`, and resolves methods
+with the same rule as the bind. It prints one JSON line per row that rule
+would refuse:
+
+```json
+{"id":1,"nostrPubkey":"<64 hex>","offendingMethods":["pay_invoice"]}
+```
+
+`offendingMethods` lists the spending methods. An empty array means the grant
+could not be read. Receive-only rows are omitted. The command prints nothing
+else: no connection string and no secret. It does not insert, update, or
+delete. It needs the same `DATABASE_URL`, `ENCRYPTION_KEY`, and `BASE_URL` as
+the server.
 
 ### Spark receive webhook
 
